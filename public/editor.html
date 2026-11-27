@@ -4,6 +4,16 @@
         <meta charset="utf-8" />
         <title>MaTikZy – Visual Editor</title>
         <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <script>
+            // Set theme before first paint so dark mode doesn't flash light.
+            (function () {
+                var t = null;
+                try { t = localStorage.getItem("matikzy-theme"); } catch (e) {}
+                if (t !== "dark" && t !== "light")
+                    t = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+                document.documentElement.setAttribute("data-theme", t);
+            })();
+        </script>
         <style>
             :root {
                 --bg: #f8f8f8;
@@ -1390,16 +1400,32 @@
 
             // ── Theme ──────────────────────────────────────
             const prefersDark = window.matchMedia("(prefers-color-scheme: dark)");
-            let currentDark = prefersDark.matches;
+            let currentDark = document.documentElement.getAttribute("data-theme") === "dark";
             const toggle = document.getElementById("theme-toggle");
             function applyTheme(dark) {
                 currentDark = dark;
                 document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
                 toggle.textContent = dark ? "light mode" : "dark mode";
             }
-            applyTheme(prefersDark.matches);
-            prefersDark.addEventListener("change", (e) => applyTheme(e.matches));
-            toggle.addEventListener("click", () => applyTheme(document.documentElement.getAttribute("data-theme") !== "dark"));
+            function saveTheme(dark) {
+                try {
+                    localStorage.setItem("matikzy-theme", dark ? "dark" : "light");
+                } catch {}
+            }
+            function hasSavedTheme() {
+                try {
+                    return !!localStorage.getItem("matikzy-theme");
+                } catch {
+                    return false;
+                }
+            }
+            applyTheme(currentDark);
+            prefersDark.addEventListener("change", (e) => { if (!hasSavedTheme()) applyTheme(e.matches); });
+            toggle.addEventListener("click", () => {
+                const dark = document.documentElement.getAttribute("data-theme") !== "dark";
+                saveTheme(dark);
+                applyTheme(dark);
+            });
         </script>
     </body>
 </html>
