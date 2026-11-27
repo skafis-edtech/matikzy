@@ -469,6 +469,132 @@ function parseTrigLine(line) {
   return { trig: fn, ...parseRanges(m, 2) };
 }
 
+// Compile a generic-graph expression (pgfmath syntax) into a JS function
+// x => y, matching how TikZ draws it: ^ binds tighter than unary minus
+// (-x^2 = -(x^2)), trig functions use degrees. Returns null if the
+// expression can't be parsed.
+const PGF_FUNCS = {
+  sin: (a) => Math.sin((a * Math.PI) / 180),
+  cos: (a) => Math.cos((a * Math.PI) / 180),
+  tan: (a) => Math.tan((a * Math.PI) / 180),
+  cot: (a) => 1 / Math.tan((a * Math.PI) / 180),
+  asin: (a) => (Math.asin(a) * 180) / Math.PI,
+  acos: (a) => (Math.acos(a) * 180) / Math.PI,
+  atan: (a) => (Math.atan(a) * 180) / Math.PI,
+  sqrt: Math.sqrt,
+  exp: Math.exp,
+  ln: Math.log,
+  log10: Math.log10,
+  log2: Math.log2,
+  abs: Math.abs,
+  floor: Math.floor,
+  ceil: Math.ceil,
+  round: Math.round,
+  sign: Math.sign,
+  deg: (a) => (a * 180) / Math.PI,
+  rad: (a) => (a * Math.PI) / 180,
+  min: Math.min,
+  max: Math.max,
+  pow: Math.pow,
+  mod: (a, b) => a % b,
+};
+const PGF_CONSTS = { pi: Math.PI, e: Math.E };
+
+function compileExpr(src) {
+  const toks = src.match(/\d*\.\d+|\d+|[A-Za-z_]\w*|\*\*|[-+*/^(),]|\S/g) || [];
+  let i = 0;
+  const peek = () => toks[i];
+  const take = (t) => {
+    if (toks[i] !== t) throw new Error(`Expected ${t}`);
+    i++;
+  };
+  // expr := term (('+'|'-') term)*
+  const expr = () => {
+    let f = term();
+    while (peek() === "+" || peek() === "-") {
+      const op = toks[i++],
+        a = f,
+        b = term();
+      f = op === "+" ? (x) => a(x) + b(x) : (x) => a(x) - b(x);
+    }
+    return f;
+  };
+  // term := unary (('*'|'/') unary)*
+  const term = () => {
+    let f = unary();
+    while (peek() === "*" || peek() === "/") {
+      const op = toks[i++],
+        a = f,
+        b = unary();
+      f = op === "*" ? (x) => a(x) * b(x) : (x) => a(x) / b(x);
+    }
+    return f;
+  };
+  // unary := ('-'|'+') unary | power
+  const unary = () => {
+    if (peek() === "-") {
+      i++;
+      const a = unary();
+      return (x) => -a(x);
+    }
+    if (peek() === "+") {
+      i++;
+      return unary();
+    }
+    return power();
+  };
+  // power := atom ('^' unary)?   (right-associative)
+  const power = () => {
+    const a = atom();
+    if (peek() === "^" || peek() === "**") {
+      i++;
+      const b = unary();
+      return (x) => Math.pow(a(x), b(x));
+    }
+    return a;
+  };
+  const atom = () => {
+    const t = toks[i++];
+    if (t === undefined) throw new Error("Unexpected end");
+    if (t === "(") {
+      const f = expr();
+      take(")");
+      return f;
+    }
+    if (/^(\d|\.)/.test(t)) {
+      const v = parseFloat(t);
+      return () => v;
+    }
+    if (t === "x") return (x) => x;
+    if (t in PGF_CONSTS) {
+      const v = PGF_CONSTS[t];
+      return () => v;
+    }
+    if (t in PGF_FUNCS && peek() === "(") {
+      i++;
+      const args = [expr()];
+      while (peek() === ",") {
+        i++;
+        args.push(expr());
+      }
+      take(")");
+      const fn = PGF_FUNCS[t];
+      return (x) => fn(...args.map((a) => a(x)));
+    }
+    throw new Error(`Unknown token ${t}`);
+  };
+  try {
+    const f = expr();
+    if (i !== toks.length) return null;
+    return (x) => {
+      const y = f(x);
+      return isFinite(y) ? y : null;
+    };
+  } catch {
+    return null;
+  }
+}
+
 function parseGenericLine(line) {
   const baseMatch = line.match(
     new RegExp(
@@ -532,8 +658,23 @@ function parseAreaLine(line) {
   const x = parseFloat(m[1]),
     y = parseFloat(m[2]);
   if (isNaN(x) || isNaN(y)) return null;
-  return { area: true, x, y, label: m[3].trim() };
+  // Optional fill style after "--", same as geometry: none | solid | solid light
+  const rest = m[3].trim();
+  const sep = rest.match(/(?:^|\s)--(?:\s|$)/);
+  let label = rest,
+    style = "solid";
+  if (sep) {
+    label = rest.slice(0, sep.index).trim();
+    style =
+      rest
+        .slice(sep.index + sep[0].length)
+        .trim()
+        .replace(/\s+/g, " ") || "solid";
+  }
+  return { area: true, x, y, label, style };
 }
+
+const AREA_STYLES = ["none", "solid", "solid light"];
 
 function parseCircleLine(line) {
   if (!/^graph\s+circle\b/.test(line)) return null;
@@ -637,6 +778,14 @@ function syntaxCheck(content, defaultExtent = 3) {
     return { valid: false, errors: ["x min must be less than x max"] };
   if (p.yMin >= p.yMax)
     return { valid: false, errors: ["y min must be less than y max"] };
+  const badArea = p.areas.find((a) => !AREA_STYLES.includes(a.style));
+  if (badArea)
+    return {
+      valid: false,
+      errors: [
+        `Unknown area style "${badArea.style}" (use ${AREA_STYLES.join(", ")})`,
+      ],
+    };
   return { valid: true };
 }
 
@@ -829,17 +978,31 @@ function compile(content, grid = false, defaultExtent = 3, tikzScale = 1) {
         for (let r = 0; r < GH; r++) mark(c, r);
       }
 
-      // Rasterize all drawn graphs, sampling within axes range
+      // Rasterize all drawn graphs, only where they are actually drawn:
+      // x[..] limits the domain for every graph type; y[..] is applied for
+      // the types whose drawing honours it (line, vertical line, parabola,
+      // cubic) - same rules as the drawing code below.
       const SAMP = GW * 3;
       for (const g of graphs) {
         const tr = g.transforms || [];
         const inv = (x) => invXTr(x, tr);
         const apY = (y) => applyYTr(y, tr);
         const apX = (x) => applyXTr(x, tr);
+        const pRg = g.postRanges || {};
+
+        const isLine = g.m !== undefined && !g.vertical;
+        const useYRange =
+          g.vertical || g.cubic || isLine || (g.parabola && !tr.length);
+        const yRLo = useYRange ? (pRg.yFrom ?? g.yFrom ?? null) : null;
+        const yRHi = useYRange ? (pRg.yTo ?? g.yTo ?? null) : null;
 
         if (g.vertical) {
           const sc = xToC(apX(g.x));
-          for (let r = 0; r < GH; r++) mark(sc, r);
+          const yA = apY(g.yFrom ?? yStart),
+            yB = apY(g.yTo ?? yEnd);
+          const r0 = yToR(Math.min(yA, yB)),
+            r1 = yToR(Math.max(yA, yB));
+          for (let r = r0; r <= r1; r++) mark(sc, r);
           continue;
         }
         if (g.circle) {
@@ -903,16 +1066,12 @@ function compile(content, grid = false, defaultExtent = 3, tikzScale = 1) {
           };
         else if (g.generic) {
           if (g.expr) {
-            evalY = (sx) => {
-              try {
-                const x = apX(sx);
-                const jsExpr = g.expr.replace(/\^/g, "**");
-                const y = Function("x", `return ${jsExpr}`)(x);
-                return isFinite(y) ? apY(y) : null;
-              } catch {
-                return null;
-              }
-            };
+            const fx = compileExpr(g.expr);
+            if (fx)
+              evalY = (sx) => {
+                const y = fx(apX(sx));
+                return y == null ? null : apY(y);
+              };
           } else {
             const pts = [...g.points]
               .sort((a, b) => a.x - b.x)
@@ -992,12 +1151,35 @@ function compile(content, grid = false, defaultExtent = 3, tikzScale = 1) {
         }
         if (!evalY) continue;
 
+        // Domain from x[..] (pre- or post-transform), clipped to the axes.
+        const xRLo = pRg.xFrom ?? (g.xFrom != null ? inv(g.xFrom) : null);
+        const xRHi = pRg.xTo ?? (g.xTo != null ? inv(g.xTo) : null);
+        let dLo = xRLo != null && isFinite(xRLo) ? xRLo : xStart,
+          dHi = xRHi != null && isFinite(xRHi) ? xRHi : xEnd;
+        if (dLo > dHi) [dLo, dHi] = [dHi, dLo];
+        dLo = Math.max(dLo, xStart);
+        dHi = Math.min(dHi, xEnd);
+        if (dLo > dHi) continue;
+        // Sample the exact domain endpoints too, so curves that meet at a
+        // range boundary leave no gap for the fill to leak through.
+        const xs = [dLo];
+        for (let i = 0; i <= SAMP; i++) {
+          const sx = xStart + ((xEnd - xStart) * i) / SAMP;
+          if (sx > dLo && sx < dHi) xs.push(sx);
+        }
+        xs.push(dHi);
+        const yTol = 1e-9 * (yEnd - yStart);
+
         let pc = null,
           pr = null;
-        for (let i = 0; i <= SAMP; i++) {
-          const sx = xStart + ((xEnd - xStart) * i) / SAMP,
-            sy = evalY(sx);
-          if (sy == null || !isFinite(sy)) {
+        for (const sx of xs) {
+          const sy = evalY(sx);
+          if (
+            sy == null ||
+            !isFinite(sy) ||
+            (yRLo != null && sy < yRLo - yTol) ||
+            (yRHi != null && sy > yRHi + yTol)
+          ) {
             pc = null;
             pr = null;
             continue;
@@ -1011,19 +1193,20 @@ function compile(content, grid = false, defaultExtent = 3, tikzScale = 1) {
         }
       }
 
-      // Per area: BFS then output a single staircase polygon (no opacity, no color mixing)
+      // Per area: BFS then output a single polygon (no opacity, no color mixing)
       for (const ag of areas) {
         const grid = wallGrid.slice();
         const sc = xToC(ag.x),
           sr = yToR(ag.y);
-        if (
-          sc < 0 ||
-          sc >= GW ||
-          sr < 0 ||
-          sr >= GH ||
-          grid[sr * GW + sc] === 1
-        )
-          continue;
+        const at = `area (${fA(ag.x)};${fA(ag.y)})`;
+        if (ag.x <= xStart || ag.x >= xEnd || ag.y <= yStart || ag.y >= yEnd)
+          throw new Error(`${at}: point is outside the visible axes`);
+        // A seed on a graph or axis sits between two regions; refuse rather
+        // than silently drawing nothing or guessing a side.
+        if (grid[sr * GW + sc] === 1)
+          throw new Error(
+            `${at}: point lies on a graph or axis - move it inside the region to fill`,
+          );
         const q = new Int32Array(GW * GH);
         let qH = 0,
           qT = 0;
@@ -1118,7 +1301,11 @@ function compile(content, grid = false, defaultExtent = 3, tikzScale = 1) {
         };
         const poly = rdp(raw);
         const pts = poly.map((p) => `(${fA(p[0])},${fA(p[1])})`);
-        lines.push(`\\fill[lightgray] ${pts.join(" -- ")} -- cycle;`);
+        // Same shades as geometry areas
+        if (ag.style !== "none") {
+          const shade = ag.style === "solid light" ? "gray!25" : "gray!55";
+          lines.push(`\\fill[${shade}] ${pts.join(" -- ")} -- cycle;`);
+        }
         if (ag.label && cnt > 0)
           lines.push(
             `\\node[scale=1.2] at (${fA(cToX(Math.round(sumC / cnt)))},${fA(rToY(Math.round(sumR / cnt)))}) {$${ag.label}$};`,
@@ -1305,16 +1492,15 @@ function compile(content, grid = false, defaultExtent = 3, tikzScale = 1) {
         // --- NEW: function expression mode ---
         if (g.expr) {
           const [xLo, xHi] = domX();
-          const expr = trExpr(g.expr.replace(/\bx\b/g, "\\x"), tr);
+          // Wrap x in parentheses: pgfmath substitutes \x textually, so
+          // \x^2 at x=-2 would become -2^2 = -4.
+          const expr = trExpr(g.expr.replace(/\bx\b/g, "(\\x)"), tr);
           const N = 300;
           const step = (xHi - xLo) / N;
-          const jsExpr = g.expr.replace(/\^/g, "**");
+          const fx = compileExpr(g.expr) ?? (() => 0);
           const evalY = (screenX) => {
-            try {
-              const mathX = applyXTr(screenX, tr);
-              const y = Function("x", `return ${jsExpr}`)(mathX);
-              return isFinite(y) ? applyYTr(y, tr) : NaN;
-            } catch { return NaN; }
+            const y = fx(applyXTr(screenX, tr));
+            return y == null ? NaN : applyYTr(y, tr);
           };
           const jumpThreshold = Math.abs((yHiEff ?? yEnd) - (yLoEff ?? yStart)) * 4;
           const breaks = [];

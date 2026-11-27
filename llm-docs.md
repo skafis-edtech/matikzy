@@ -52,7 +52,7 @@ graph tg   (or tan)
 graph ctg  (or cot)
 graph circle (1;2) r=3
 graph generic smooth (1;0) v(3;2) ^(2;7) (4;0)   ← v=bottom vertex, ^=top vertex
-graph generic y=abs(sin(x^5))          ← expression, JS syntax (^ is **)
+graph generic y=abs(sin(x^5))          ← expression, TikZ math syntax (-x^2 = -(x^2), sin/cos/tan in degrees)
 ```
 
 **Ranges** (appended to any graph, before transforms or after last transform):
@@ -91,8 +91,10 @@ point (2.5;2.5) _{y=g(x)}    ← subscript-style label, no dot
 ### area
 ```
 area (2;1) S_1
+area (2;1) S_1 -- solid light   ← lighter grey fill
+area (2;1) S_1 -- none          ← label only, no fill
 ```
-Bucket-fills the enclosed region containing the point. Optional label at center.
+Bucket-fills the enclosed region containing the point. Optional label at center. Optional style after `--`: `solid` (default), `solid light`, `none`.
 
 ### angle
 ```

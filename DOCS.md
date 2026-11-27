@@ -134,6 +134,15 @@ area (2;1) S_1
 
 Bucket fill for area, optional label in the center.
 
+Also possible to choose the fill style, same as in geometry:
+
+```
+area (2;1) S_1 -- solid light
+area (2;1) S_1 -- none
+```
+
+None (label only), solid (default), solid light.
+
 ### Angle
 
 ```
