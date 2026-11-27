@@ -55,11 +55,16 @@ function hashTikz(tikz) {
   return crypto.createHash("sha256").update(tikz).digest("hex");
 }
 
+// Keep line breaks: TikZJax's TeX reads input line-by-line into a fixed
+// buffer (~4.9k chars), so collapsing everything onto one line breaks
+// larger pictures.
 function normalize(tikz) {
   return tikz
     .replace(/(?<!\\)%[^\n]*/g, "")
-    .trim()
-    .replace(/\s+/g, " ");
+    .split("\n")
+    .map((l) => l.trim().replace(/\s+/g, " "))
+    .filter(Boolean)
+    .join("\n");
 }
 
 app.get("/", (_, res) => res.sendFile("public/index.html", { root: "." }));
@@ -69,8 +74,14 @@ app.get("/editor.html", (_, res) =>
 app.get("/matikzy.js", (_, res) => res.sendFile("matikzy.js", { root: "." }));
 app.use("/commands", express.static("commands"));
 
+// Longer lines overflow TeX's input buffer and hang the renderer.
+const MAX_LINE_LENGTH = 4500;
+
 function checkTikzSyntax(code) {
   if (!code.trim()) return "Empty TikZ code";
+  const longest = Math.max(...code.split("\n").map((l) => l.length));
+  if (longest > MAX_LINE_LENGTH)
+    return `Line too long (${longest} chars, max ${MAX_LINE_LENGTH})`;
   if (!code.includes("\\begin{tikzpicture}"))
     return "Missing \\begin{tikzpicture}";
   if (!code.includes("\\end{tikzpicture}")) return "Missing \\end{tikzpicture}";

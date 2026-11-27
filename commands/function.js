@@ -1074,58 +1074,51 @@ function compile(content, grid = false, defaultExtent = 3, tikzScale = 1) {
           }
         }
         if (mxR < mnR) continue;
-        // Build polygon by merging consecutive same-x rows into single vertical
-        // segments, eliminating zero-width steps and near-duplicate points.
-        const pts = [];
-        let lastPt = null;
-        const ep = (xStr, yStr) => {
-          const s = `(${xStr},${yStr})`;
-          if (s !== lastPt) { pts.push(s); lastPt = s; }
-        };
+        // Build polygon with one vertex per sampled row on each side (diagonal
+        // joins instead of a staircase), then simplify.
         const step = Math.max(1, Math.round((mxR - mnR) / 40));
+        const rows = [];
+        for (let r = mnR; r <= mxR; r += step) rows.push(r);
+        if (rows[rows.length - 1] !== mxR) rows.push(mxR);
 
-        const rightRows = [];
-        for (let r = mnR; r <= mxR; r += step) rightRows.push(r);
-        if (rightRows[rightRows.length - 1] !== mxR) rightRows.push(mxR);
+        const rX = (r) => cToX(rB[r]) + cW / 2;
+        const lX = (r) => cToX(lB[r]) - cW / 2;
+        const yBot = rToY(mnR) - cH / 2,
+          yTop = rToY(mxR) + cH / 2;
+        const raw = [[rX(mnR), yBot]];
+        for (const r of rows) if (rB[r] !== -1) raw.push([rX(r), rToY(r)]);
+        raw.push([rX(mxR), yTop], [lX(mxR), yTop]);
+        for (let i = rows.length - 1; i >= 0; i--)
+          if (lB[rows[i]] !== -1) raw.push([lX(rows[i]), rToY(rows[i])]);
+        raw.push([lX(mnR), yBot]);
 
-        const leftRows = [];
-        for (let r = mxR; r >= mnR; r -= step) leftRows.push(r);
-        if (leftRows[leftRows.length - 1] !== mnR) leftRows.push(mnR);
-
-        // Right boundary: ascending y — each run of same-x rows becomes one
-        // vertical segment (bottom of first row → top of last row in run).
-        {
-          let curX = null, curYHi = null;
-          for (const r of rightRows) {
-            if (rB[r] === -1) continue;
-            const x = fA(cToX(rB[r]) + cW / 2);
-            const yHi = fA(rToY(r) + cH / 2);
-            if (x !== curX) {
-              if (curX !== null) ep(curX, curYHi);
-              ep(x, fA(rToY(r) - cH / 2));
-              curX = x;
+        // Simplify with Ramer–Douglas–Peucker (half-pixel tolerance), measured
+        // against the original outline so error can't accumulate.
+        const tol = 0.5 * Math.min(cW, cH);
+        const rdp = (p) => {
+          if (p.length < 3) return p;
+          const [ax, ay] = p[0],
+            [bx, by] = p[p.length - 1];
+          const len = Math.hypot(bx - ax, by - ay);
+          let maxD = -1,
+            idx = 0;
+          for (let i = 1; i < p.length - 1; i++) {
+            const d =
+              len < 1e-9
+                ? Math.hypot(p[i][0] - ax, p[i][1] - ay)
+                : Math.abs((bx - ax) * (p[i][1] - ay) - (by - ay) * (p[i][0] - ax)) /
+                  len;
+            if (d > maxD) {
+              maxD = d;
+              idx = i;
             }
-            curYHi = yHi;
           }
-          if (curX !== null) ep(curX, curYHi);
-        }
-        // Left boundary: descending y — same merging, top of first → bottom of last.
-        {
-          let curX = null, curYLo = null;
-          for (const r of leftRows) {
-            if (lB[r] === -1) continue;
-            const x = fA(cToX(lB[r]) - cW / 2);
-            const yLo = fA(rToY(r) - cH / 2);
-            if (x !== curX) {
-              if (curX !== null) ep(curX, curYLo);
-              ep(x, fA(rToY(r) + cH / 2));
-              curX = x;
-            }
-            curYLo = yLo;
-          }
-          if (curX !== null) ep(curX, curYLo);
-        }
-        lines.push(`\\fill[lightgray, even odd rule] ${pts.join(" -- ")} -- cycle;`);
+          if (maxD <= tol) return [p[0], p[p.length - 1]];
+          return [...rdp(p.slice(0, idx + 1)).slice(0, -1), ...rdp(p.slice(idx))];
+        };
+        const poly = rdp(raw);
+        const pts = poly.map((p) => `(${fA(p[0])},${fA(p[1])})`);
+        lines.push(`\\fill[lightgray] ${pts.join(" -- ")} -- cycle;`);
         if (ag.label && cnt > 0)
           lines.push(
             `\\node[scale=1.2] at (${fA(cToX(Math.round(sumC / cnt)))},${fA(rToY(Math.round(sumR / cnt)))}) {$${ag.label}$};`,
