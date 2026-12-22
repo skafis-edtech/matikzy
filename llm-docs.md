@@ -409,7 +409,7 @@ area OAB -- solid light  ← light grey fill
 ---
 
 ### Naming conventions
-- **Point**: single uppercase letter + optional digit — `A`, `A1`, `K9`
+- **Point**: single uppercase letter + optional single digit — `A`, `A1`, `K9`. Works everywhere a point name is used, including inside lines (`A1B2`), angles, triangles and circle names (`O1-O1X1`)
 - **Segment / Line**: two point names — `AB`, `A1B`
 - **Side** (triangle only): single lowercase letter — `a` = side BC in ABC
 - **Angle**: three points (vertex in middle) — `ABC`; or `angle A`; add `bigger` for reflex

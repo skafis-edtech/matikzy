@@ -3,24 +3,36 @@ const SIDE_TYPES = new Set(["equilateral", "isosceles", "scalene"]);
 const VALID_TRI_MODES = new Set(["SSS", "SAS", "ASA", "AAS"]);
 
 // Parse "ABC", "[A]BC", "A(B)C", "[A](B)C", "DEF" etc. into 3 vertex descriptors.
-// Splits a concatenated string of point names (each A or A1) into an array.
+// A point name is a capital letter with an optional single digit: A, A1.
+const POINT_NAME_RE = /^[A-Z]\d?$/;
+
+// Reads one point name starting at str[i]; returns it (or null).
+function readPointName(str, i) {
+  const m = /^[A-Z]\d?/.exec(str.slice(i));
+  return m ? m[0] : null;
+}
+
+// Splits a concatenated string of point names (e.g. "AB", "A1B2C") into an array.
 function splitPointNames(str) {
   const names = [];
   let i = 0;
   while (i < str.length) {
-    if (/[A-Z]/.test(str[i])) {
-      if (i + 1 < str.length && /\d/.test(str[i + 1])) {
-        names.push(str[i] + str[i + 1]);
-        i += 2;
-      } else {
-        names.push(str[i]);
-        i++;
-      }
+    const name = readPointName(str, i);
+    if (name) {
+      names.push(name);
+      i += name.length;
     } else {
       i++;
     }
   }
   return names;
+}
+
+// "OX" with center "O" → "X"; "O1X1" with center "O1" → "X1". Compares whole
+// point names, so center "O" does not strip the start of "O1X".
+function stripCenter(center, side) {
+  const names = splitPointNames(side);
+  return names[0] === center ? names.slice(1).join("") : side;
 }
 
 // mod: "none" | "mark" ([] = special angle)
@@ -34,14 +46,10 @@ function parseLabels(str) {
       if (close === -1) return null;
       verts.push({ label: str.slice(i + 1, close), mod: "mark" });
       i = close + 1;
-    } else if (/[A-Z]/.test(str[i])) {
-      if (i + 1 < str.length && /\d/.test(str[i + 1])) {
-        verts.push({ label: str[i] + str[i + 1], mod: "none" });
-        i += 2;
-      } else {
-        verts.push({ label: str[i], mod: "none" });
-        i++;
-      }
+    } else if (readPointName(str, i)) {
+      const name = readPointName(str, i);
+      verts.push({ label: name, mod: "none" });
+      i += name.length;
     } else {
       i++;
     }
@@ -59,14 +67,10 @@ function parseQuadLabels(str) {
       if (close === -1) return null;
       verts.push({ label: str.slice(i + 1, close), mod: "mark" });
       i = close + 1;
-    } else if (/[A-Z]/.test(str[i])) {
-      if (i + 1 < str.length && /\d/.test(str[i + 1])) {
-        verts.push({ label: str[i] + str[i + 1], mod: "none" });
-        i += 2;
-      } else {
-        verts.push({ label: str[i], mod: "none" });
-        i++;
-      }
+    } else if (readPointName(str, i)) {
+      const name = readPointName(str, i);
+      verts.push({ label: name, mod: "none" });
+      i += name.length;
     } else {
       i++;
     }
@@ -1169,7 +1173,7 @@ function parseContent(content) {
       if (d > 0) {
         const ctr = nm.slice(0, d);
         const rs = nm.slice(d + 1);
-        const np = rs.startsWith(ctr) ? rs.slice(ctr.length) : rs;
+        const np = stripCenter(ctr, rs);
         circleNewNames.add(ctr);
         if (np) circleNewNames.add(np);
       }
@@ -1360,15 +1364,16 @@ function parseContent(content) {
             `"point": intersect format requires "point AB intersect CD new K"`,
           );
         } else {
+          // spec1/spec2 are arrays of point names, so "A1B1" works too.
           intersectPointCmds.push({
-            spec1: words[1],
-            spec2: words[3],
+            spec1: splitPointNames(words[1]),
+            spec2: splitPointNames(words[3]),
             name: words[5],
           });
         }
       } else if (
         splitPointNames(words[1] ?? "").length === 2 &&
-        /^[A-Z]\d?$/.test(words[2] ?? "") &&
+        POINT_NAME_RE.test(words[2] ?? "") &&
         !isNaN(parseFloat(words[3] ?? "")) &&
         words[3] !== undefined
       ) {
@@ -1511,9 +1516,7 @@ function parseContent(content) {
           } else {
             const center = circleName.slice(0, dash);
             const radiusSide = circleName.slice(dash + 1);
-            const northPt = radiusSide.startsWith(center)
-              ? radiusSide.slice(center.length)
-              : radiusSide;
+            const northPt = stripCenter(center, radiusSide);
             if (circleType === "inscribe") {
               inscribedCircleCmds.push({
                 triSpec,
@@ -1540,9 +1543,7 @@ function parseContent(content) {
           // Secondary circle from existing points: circle D-DN
           const center = nm.slice(0, secDash);
           const radiusSide = nm.slice(secDash + 1);
-          const northPt = radiusSide.startsWith(center)
-            ? radiusSide.slice(center.length)
-            : radiusSide;
+          const northPt = stripCenter(center, radiusSide);
           circleCmds.push({
             name: nm,
             center,
@@ -1568,9 +1569,7 @@ function parseContent(content) {
             } else {
               const center = name.slice(0, dash);
               const radiusSide = name.slice(dash + 1);
-              const northPt = radiusSide.startsWith(center)
-                ? radiusSide.slice(center.length)
-                : radiusSide;
+              const northPt = stripCenter(center, radiusSide);
               const hWord = words.find((w) => /^>>h\d*\.?\d+$/.test(w));
               const hScale = hWord ? parseFloat(hWord.slice(3)) : 1;
               circleCmds.push({ name, center, radiusSide, northPt, hScale, customRadius });
@@ -1591,9 +1590,7 @@ function parseContent(content) {
           } else {
             const center = name.slice(0, dash);
             const radiusSide = name.slice(dash + 1);
-            const northPt = radiusSide.startsWith(center)
-              ? radiusSide.slice(center.length)
-              : radiusSide;
+            const northPt = stripCenter(center, radiusSide);
             const hWord = words.find((w) => /^>>h\d*\.?\d+$/.test(w));
             const hScale = hWord ? parseFloat(hWord.slice(3)) : 1;
             circleCmds.push({ name, center, radiusSide, northPt, hScale });
@@ -1767,9 +1764,9 @@ function parseContent(content) {
         } else {
           const [p0, p1, p2, p3] = parts;
           const bottomCenter = p0;
-          const bottomRim = p1.startsWith(p0) ? p1.slice(p0.length) : p1;
+          const bottomRim = stripCenter(p0, p1);
           const topCenter = p2;
-          const topRim = p3.startsWith(p2) ? p3.slice(p2.length) : p3;
+          const topRim = stripCenter(p2, p3);
           if (!bottomCenter || !bottomRim || !topCenter || !topRim) {
             extraErrors.push(`"cylinder": could not parse point names from "${nameWord}"`);
           } else {
@@ -1810,7 +1807,7 @@ function parseContent(content) {
         const center = dash > 0 ? nameWord.slice(0, dash) : "";
         const rimPart = dash > 0 ? nameWord.slice(dash + 1) : "";
         const rimNames = splitPointNames(
-          rimPart.startsWith(center) ? rimPart.slice(center.length) : rimPart,
+          stripCenter(center, rimPart),
         );
         if (!center || rimNames.length !== 2 || splitPointNames(center).length !== 1) {
           extraErrors.push(`"sphere": name must be in "O-OXY" format (center, then two rim points), got "${nameWord}"`);
@@ -2190,7 +2187,7 @@ function syntaxCheck(content) {
         seg[0] === seg[1]
       ) {
         errors.push(
-          `"point intersect": invalid segment "${seg}" — expected two known point names`,
+          `"point intersect": invalid segment "${seg.join("")}" — expected two known point names`,
         );
       }
     }
@@ -2697,8 +2694,8 @@ function compile(content, size) {
         p2 = G;
         if (newNames[0]) pts[newNames[0]] = G;
       } else if (lineType === "midsegment") {
-        const s1 = specWords[0],
-          s2 = specWords[1];
+        const s1 = splitPointNames(specWords[0] ?? ""),
+          s2 = splitPointNames(specWords[1] ?? "");
         const G = {
           x: (vp[s1[0]].x + vp[s1[1]].x) / 2,
           y: (vp[s1[0]].y + vp[s1[1]].y) / 2,
