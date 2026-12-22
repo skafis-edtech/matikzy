@@ -392,6 +392,11 @@ geometry:
 cylinder 2 4 new O-OX-O1-O1X1
 ```
 
+```
+geometry:
+sphere 2 new O-OXY  % O-OX big circle, O-OY equator
+```
+
 ### Another bases
 
 ```

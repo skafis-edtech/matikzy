@@ -756,6 +756,9 @@ const QUAD_VERTS = {
     [8, 0],
   ],
 };
+// Vertical squash of a sphere's equator ellipse (circle O-OY).
+const SPHERE_EQUATOR_SCALE = 0.3;
+
 const QUAD_SCALE = { small: 0.75, medium: 1.0, large: 1.375 };
 
 function applyQuadTransforms(pts, transforms) {
@@ -1035,7 +1038,7 @@ function parseContent(content) {
     // Start a new command at each keyword, except right after "label"
     // (so "label arc O-OX AB ..." stays one command).
     .split(
-      /(?<=\s)(?<!\blabel\s+)(?=(?:triangle|quadrilateral|parallels|label|mark|line|point|circle|area|arc|cube|cuboid|pyramid|cone|cylinder)\b)/,
+      /(?<=\s)(?<!\blabel\s+)(?=(?:triangle|quadrilateral|parallels|label|mark|line|point|circle|area|arc|cube|cuboid|pyramid|cone|cylinder|sphere)\b)/,
     )
     .map((s) => s.trim())
     .filter((s) => s.length > 0);
@@ -1107,6 +1110,7 @@ function parseContent(content) {
   const pyramidCmds = [];
   const coneCmds = [];
   const cylinderCmds = [];
+  const sphereCmds = [];
   const extraErrors = [];
   if (hasQuad && quadResult.unknown.length > 0) {
     const qu = quadResult.unknown;
@@ -1206,6 +1210,12 @@ function parseContent(content) {
           splitPointNames(part).forEach((n) => circleNewNames.add(n))
         );
       }
+    } else if (ws[0] === "sphere") {
+      const ni = ws.indexOf("new");
+      if (ni !== -1)
+        (ws[ni + 1] ?? "O-OXY").split("-").forEach((part) =>
+          splitPointNames(part).forEach((n) => circleNewNames.add(n))
+        );
     }
   }
   const allPointNames = new Set([
@@ -1786,6 +1796,43 @@ function parseContent(content) {
           }
         }
       }
+    } else if (words[0] === "sphere") {
+      // sphere [R] new O-OXY  →  circle O-OX + equator ellipse O-OY
+      // (Y starts at the same spot as X; back half dashed, front half solid)
+      let i = 1;
+      let customRadius = null;
+      if (/^\d+(?:\.\d+)?$/.test(words[i] ?? "")) customRadius = parseFloat(words[i++]);
+      if (words[i] !== "new") {
+        extraErrors.push(`"sphere": requires "new" before the name (e.g. "sphere new O-OXY")`);
+      } else {
+        const nameWord = words[i + 1] ?? "O-OXY";
+        const dash = nameWord.indexOf("-");
+        const center = dash > 0 ? nameWord.slice(0, dash) : "";
+        const rimPart = dash > 0 ? nameWord.slice(dash + 1) : "";
+        const rimNames = splitPointNames(
+          rimPart.startsWith(center) ? rimPart.slice(center.length) : rimPart,
+        );
+        if (!center || rimNames.length !== 2 || splitPointNames(center).length !== 1) {
+          extraErrors.push(`"sphere": name must be in "O-OXY" format (center, then two rim points), got "${nameWord}"`);
+        } else {
+          const [xName, yName] = rimNames;
+          const idx = sphereCmds.length;
+          const internalL = `__sphL_${idx}__`; // left end of the equator
+          const outlineName = `${center}-${center}${xName}`;
+          const equatorName = `${center}-${center}${yName}`;
+          sphereCmds.push({ center, xName, yName, internalL, customRadius });
+          circleCmds.push({
+            name: outlineName, center, radiusSide: `${center}${xName}`,
+            northPt: xName, hScale: 1, customRadius,
+          });
+          circleCmds.push({
+            name: equatorName, center, radiusSide: `${center}${yName}`,
+            northPt: yName, hScale: SPHERE_EQUATOR_SCALE, customRadius,
+          });
+          arcDrawCmds.push({ circleName: equatorName, arcPts: [yName, internalL], bigger: true, style: "solid" });
+          arcDrawCmds.push({ circleName: equatorName, arcPts: [yName, internalL], bigger: false, style: "dashed" });
+        }
+      }
     } else {
       extraErrors.push(`Unknown command: "${line}"`);
     }
@@ -1818,6 +1865,7 @@ function parseContent(content) {
     pyramidCmds,
     coneCmds,
     cylinderCmds,
+    sphereCmds,
     hasTriangle,
     hasQuad,
     quadResult,
@@ -1859,6 +1907,7 @@ function syntaxCheck(content) {
     pyramidCmds,
     coneCmds,
     cylinderCmds,
+    sphereCmds,
     hasTriangle,
     hasQuad,
     quadResult,
@@ -1877,12 +1926,13 @@ function syntaxCheck(content) {
     firstCmd !== "cuboid" &&
     firstCmd !== "pyramid" &&
     firstCmd !== "cone" &&
-    firstCmd !== "cylinder"
+    firstCmd !== "cylinder" &&
+    firstCmd !== "sphere"
   ) {
     return {
       valid: false,
       errors: [
-        `Unknown shape. Only "triangle", "quadrilateral", "circle", "cube", "cuboid", "pyramid", "cone", and "cylinder" are supported.`,
+        `Unknown shape. Only "triangle", "quadrilateral", "circle", "cube", "cuboid", "pyramid", "cone", "cylinder", and "sphere" are supported.`,
       ],
     };
   }
@@ -2054,6 +2104,7 @@ function syntaxCheck(content) {
     ...pyramidCmds.flatMap((c) => [...c.pts, ...(c.internalD ? [c.internalD] : [])]),
     ...coneCmds.flatMap((c) => [c.apexName, c.centerName, c.rimName, c.internalT1, c.internalT2]),
     ...cylinderCmds.flatMap((c) => [c.bottomCenter, c.bottomRim, c.topCenter, c.topRim, c.internalBL, c.internalTL]),
+    ...sphereCmds.flatMap((c) => [c.center, c.xName, c.yName, c.internalL]),
   ]);
 
   for (const { spec } of angleLabelCmds) {
@@ -2310,6 +2361,11 @@ function syntaxCheck(content) {
       errors.push(`"cylinder": all 4 point names (bottomCenter, bottomRim, topCenter, topRim) must be distinct`);
   }
 
+  for (const { center, xName, yName } of sphereCmds) {
+    if (new Set([center, xName, yName]).size !== 3)
+      errors.push(`"sphere": center and the two rim point names must all be distinct (e.g. "sphere new O-OXY")`);
+  }
+
   return { valid: errors.length === 0, errors };
 }
 
@@ -2346,6 +2402,7 @@ function compile(content, size) {
     pyramidCmds,
     coneCmds,
     cylinderCmds,
+    sphereCmds,
     hasTriangle,
     hasQuad,
     quadResult,
@@ -2866,6 +2923,16 @@ function compile(content, size) {
     newPtsMap[topCenter] = { x: 0,  y: H, pos: "above" };
     newPtsMap[topRim]    = { x: R,  y: H, originX: 0, originY: H, pos: "right" };
     newPtsMap[internalTL] = { x: -R, y: H, originX: 0, originY: H };
+  }
+
+  // Sphere: X and Y share the rightmost point (labels split above/below);
+  // a hidden left point splits the equator into back (dashed) and front.
+  for (const { center, xName, yName, internalL, customRadius: sphR } of sphereCmds) {
+    const R = sphR ?? circleR;
+    newPtsMap[center] = { x: 0, y: 0, pos: "below" };
+    newPtsMap[xName] = { x: R, y: 0, originX: 0, originY: 0, pos: "above right" };
+    newPtsMap[yName] = { x: R, y: 0, originX: 0, originY: 0, pos: "below right" };
+    newPtsMap[internalL] = { x: -R, y: 0, originX: 0, originY: 0 };
   }
 
   // Compute positions for explicit points on circles.

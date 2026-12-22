@@ -252,9 +252,11 @@ pyramid tri 3 4 new >>rot            ← triangular base (>>rot for discrete rot
 ```
 cone 2 4 new SO-OX                   ← base radius 2, height 4 (these are defaults)
 cylinder 2 4 new O-OX-O1-O1X1        ← radius 2, height 4 (these are defaults)
+sphere 2 new O-OXY                   ← radius 2 (default)
 ```
 - Cone: S=apex, O=base center, X=base rim point
 - Cylinder: O/OX = bottom center/rim, O1/O1X1 = top center/rim
+- Sphere: draws circle O-OX (outline) and circle O-OY (equator ellipse, back half dashed). X and Y are separate points at the same spot (right edge); use `point O-OY <angle> new P` for points on the equator, `point O-OX <angle> new P` for points on the outline
 
 ---
 
