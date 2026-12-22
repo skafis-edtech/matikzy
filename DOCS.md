@@ -397,6 +397,37 @@ geometry:
 sphere 2 new O-OXY  % O-OX big circle, O-OY equator
 ```
 
+```
+geometry:
+...
+sphere O-OXY
+```
+
+(inscribing in cube:
+
+```
+geometry:
+cube new ABCDA1B1C1D1
+line segment AC1 -- none
+line segment A1C -- none
+point AC1 intersect A1C new O
+
+line segment DC1 -- none
+line segment D1C -- none
+point DC1 intersect D1C new X
+point DC1 intersect D1C new Y
+
+sphere O-OXY
+```
+
+shortcut:
+```
+geometry:
+cube new ABCDA1B1C1D1
+sphere inscribe ABCDA1B1C1D1
+```
+)
+
 ### Another bases
 
 ```

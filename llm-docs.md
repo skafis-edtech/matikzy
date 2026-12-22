@@ -253,6 +253,7 @@ pyramid tri 3 4 new >>rot            ← triangular base (>>rot for discrete rot
 cone 2 4 new SO-OX                   ← base radius 2, height 4 (these are defaults)
 cylinder 2 4 new O-OX-O1-O1X1        ← radius 2, height 4 (these are defaults)
 sphere 2 new O-OXY                   ← radius 2 (default)
+sphere O-OXY                         ← from existing O and X (radius |OX|); Y used if it exists, else created
 ```
 - Cone: S=apex, O=base center, X=base rim point
 - Cylinder: O/OX = bottom center/rim, O1/O1X1 = top center/rim

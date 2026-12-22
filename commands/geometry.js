@@ -1220,6 +1220,12 @@ function parseContent(content) {
         (ws[ni + 1] ?? "O-OXY").split("-").forEach((part) =>
           splitPointNames(part).forEach((n) => circleNewNames.add(n))
         );
+      else if (ws[1] && ws[1].includes("-")) {
+        // sphere O-OXY from existing O, X: only Y may be new
+        const d = ws[1].indexOf("-");
+        const rim = splitPointNames(stripCenter(ws[1].slice(0, d), ws[1].slice(d + 1)));
+        if (rim[1]) circleNewNames.add(rim[1]);
+      }
     }
   }
   const allPointNames = new Set([
@@ -1794,15 +1800,19 @@ function parseContent(content) {
         }
       }
     } else if (words[0] === "sphere") {
-      // sphere [R] new O-OXY  →  circle O-OX + equator ellipse O-OY
-      // (Y starts at the same spot as X; back half dashed, front half solid)
+      // sphere [R] new O-OXY  →  new points: circle O-OX + equator ellipse O-OY
+      //   (Y starts at the same spot as X; back half dashed, front half solid)
+      // sphere O-OXY          →  from existing O and X (radius |OX|); Y is used
+      //   if it exists, otherwise created at the right end of the equator
       let i = 1;
       let customRadius = null;
       if (/^\d+(?:\.\d+)?$/.test(words[i] ?? "")) customRadius = parseFloat(words[i++]);
-      if (words[i] !== "new") {
-        extraErrors.push(`"sphere": requires "new" before the name (e.g. "sphere new O-OXY")`);
+      const fromExisting =
+        customRadius === null && words[i] !== "new" && (words[i] ?? "").includes("-");
+      if (!fromExisting && words[i] !== "new") {
+        extraErrors.push(`"sphere": requires "new" before the name (e.g. "sphere new O-OXY"), or existing points (e.g. "sphere O-OXY")`);
       } else {
-        const nameWord = words[i + 1] ?? "O-OXY";
+        const nameWord = fromExisting ? words[i] : (words[i + 1] ?? "O-OXY");
         const dash = nameWord.indexOf("-");
         const center = dash > 0 ? nameWord.slice(0, dash) : "";
         const rimPart = dash > 0 ? nameWord.slice(dash + 1) : "";
@@ -1814,20 +1824,24 @@ function parseContent(content) {
         } else {
           const [xName, yName] = rimNames;
           const idx = sphereCmds.length;
-          const internalL = `__sphL_${idx}__`; // left end of the equator
+          // Hidden left/right ends of the equator split it into back and front.
+          const internalL = `__sphL_${idx}__`;
+          const internalR = `__sphR_${idx}__`;
           const outlineName = `${center}-${center}${xName}`;
           const equatorName = `${center}-${center}${yName}`;
-          sphereCmds.push({ center, xName, yName, internalL, customRadius });
+          sphereCmds.push({ center, xName, yName, internalL, internalR, customRadius, fromExisting });
           circleCmds.push({
             name: outlineName, center, radiusSide: `${center}${xName}`,
-            northPt: xName, hScale: 1, customRadius,
+            northPt: xName, hScale: 1, customRadius, fromExisting, sphere: true,
           });
+          // radiusPt: the equator always has the sphere's radius |OX|
           circleCmds.push({
             name: equatorName, center, radiusSide: `${center}${yName}`,
-            northPt: yName, hScale: SPHERE_EQUATOR_SCALE, customRadius,
+            northPt: yName, radiusPt: xName, hScale: SPHERE_EQUATOR_SCALE,
+            customRadius, fromExisting, sphere: true,
           });
-          arcDrawCmds.push({ circleName: equatorName, arcPts: [yName, internalL], bigger: true, style: "solid" });
-          arcDrawCmds.push({ circleName: equatorName, arcPts: [yName, internalL], bigger: false, style: "dashed" });
+          arcDrawCmds.push({ circleName: equatorName, arcPts: [internalR, internalL], bigger: true, style: "solid" });
+          arcDrawCmds.push({ circleName: equatorName, arcPts: [internalR, internalL], bigger: false, style: "dashed" });
         }
       }
     } else {
@@ -2072,7 +2086,8 @@ function syntaxCheck(content) {
         ).map((v) => v.label);
 
   const circleKnownNames = [];
-  for (const { center, northPt } of circleCmds) {
+  for (const { center, northPt, sphere } of circleCmds) {
+    if (sphere) continue; // sphere names are added below
     circleKnownNames.push(center);
     if (northPt) circleKnownNames.push(northPt);
   }
@@ -2101,7 +2116,11 @@ function syntaxCheck(content) {
     ...pyramidCmds.flatMap((c) => [...c.pts, ...(c.internalD ? [c.internalD] : [])]),
     ...coneCmds.flatMap((c) => [c.apexName, c.centerName, c.rimName, c.internalT1, c.internalT2]),
     ...cylinderCmds.flatMap((c) => [c.bottomCenter, c.bottomRim, c.topCenter, c.topRim, c.internalBL, c.internalTL]),
-    ...sphereCmds.flatMap((c) => [c.center, c.xName, c.yName, c.internalL]),
+    ...sphereCmds.flatMap((c) =>
+      c.fromExisting
+        ? [c.yName, c.internalL, c.internalR]
+        : [c.center, c.xName, c.yName, c.internalL, c.internalR],
+    ),
   ]);
 
   for (const { spec } of angleLabelCmds) {
@@ -2358,9 +2377,14 @@ function syntaxCheck(content) {
       errors.push(`"cylinder": all 4 point names (bottomCenter, bottomRim, topCenter, topRim) must be distinct`);
   }
 
-  for (const { center, xName, yName } of sphereCmds) {
+  for (const { center, xName, yName, fromExisting } of sphereCmds) {
     if (new Set([center, xName, yName]).size !== 3)
       errors.push(`"sphere": center and the two rim point names must all be distinct (e.g. "sphere new O-OXY")`);
+    else if (fromExisting) {
+      const unknownPts = [center, xName].filter((n) => !allKnownNames.has(n));
+      if (unknownPts.length)
+        errors.push(`"sphere ${center}-${center}${xName}${yName}": unknown point(s) ${unknownPts.join(", ")} (use "sphere new ..." to create them)`);
+    }
   }
 
   return { valid: errors.length === 0, errors };
@@ -2874,8 +2898,9 @@ function compile(content, size) {
 
   const getCircleR = (circleCmd) => {
     if (!circleCmd.fromExisting) return circleCmd.customRadius ?? circleR;
+    const rPt = circleCmd.radiusPt ?? circleCmd.northPt;
     const cp = lookupPt(circleCmd.center),
-      np = circleCmd.northPt ? lookupPt(circleCmd.northPt) : null;
+      np = rPt ? lookupPt(rPt) : null;
     return cp && np ? Math.hypot(cp.x - np.x, cp.y - np.y) : circleR;
   };
 
@@ -2923,31 +2948,58 @@ function compile(content, size) {
   }
 
   // Sphere: X and Y share the rightmost point (labels split above/below);
-  // a hidden left point splits the equator into back (dashed) and front.
-  for (const { center, xName, yName, internalL, customRadius: sphR } of sphereCmds) {
+  // hidden left/right points split the equator into back (dashed) and front.
+  // Existing-point spheres are placed by placeExistingSpheres() (re-run after
+  // intersection points are known, since O or X may be one).
+  for (const { center, xName, yName, internalL, internalR, customRadius: sphR, fromExisting } of sphereCmds) {
+    if (fromExisting) continue;
     const R = sphR ?? circleR;
     newPtsMap[center] = { x: 0, y: 0, pos: "below" };
     newPtsMap[xName] = { x: R, y: 0, originX: 0, originY: 0, pos: "above right" };
     newPtsMap[yName] = { x: R, y: 0, originX: 0, originY: 0, pos: "below right" };
     newPtsMap[internalL] = { x: -R, y: 0, originX: 0, originY: 0 };
+    newPtsMap[internalR] = { x: R, y: 0, originX: 0, originY: 0 };
   }
+  const createdSphereY = new Set();
+  const placeExistingSpheres = () => {
+    for (const { center, xName, yName, internalL, internalR, fromExisting } of sphereCmds) {
+      if (!fromExisting) continue;
+      const cp = lookupPt(center),
+        xp = lookupPt(xName);
+      if (!cp || !xp) continue;
+      const R = Math.hypot(xp.x - cp.x, xp.y - cp.y);
+      const o = { originX: cp.x, originY: cp.y };
+      newPtsMap[internalL] = { x: cp.x - R, y: cp.y, ...o };
+      newPtsMap[internalR] = { x: cp.x + R, y: cp.y, ...o };
+      // Y: keep an existing point; otherwise create it at the right end.
+      if (createdSphereY.has(yName) || !lookupPt(yName)) {
+        createdSphereY.add(yName);
+        newPtsMap[yName] = { x: cp.x + R, y: cp.y, ...o, pos: "below right" };
+      }
+    }
+  };
+  placeExistingSpheres();
 
-  // Compute positions for explicit points on circles.
-  for (const { circleName, angleStr, name } of circlePointCmds) {
-    const circleCmd = circleCmds.find((c) => c.name === circleName);
-    if (!circleCmd) continue;
-    const center = lookupPt(circleCmd.center);
-    if (!center) continue;
-    const R = getCircleR(circleCmd);
-    const hScale = circleCmd.hScale ?? 1;
-    const rad = (parseFloat(angleStr) * Math.PI) / 180;
-    newPtsMap[name] = {
-      x: center.x + R * Math.cos(rad),
-      y: center.y + R * hScale * Math.sin(rad),
-      originX: center.x,
-      originY: center.y,
-    };
-  }
+  // Compute positions for explicit points on circles. Re-run after
+  // intersection points are known, for circles centred on one of them.
+  const placeCirclePoints = () => {
+    for (const { circleName, angleStr, name } of circlePointCmds) {
+      const circleCmd = circleCmds.find((c) => c.name === circleName);
+      if (!circleCmd) continue;
+      const center = lookupPt(circleCmd.center);
+      if (!center) continue;
+      const R = getCircleR(circleCmd);
+      const hScale = circleCmd.hScale ?? 1;
+      const rad = (parseFloat(angleStr) * Math.PI) / 180;
+      newPtsMap[name] = {
+        x: center.x + R * Math.cos(rad),
+        y: center.y + R * hScale * Math.sin(rad),
+        originX: center.x,
+        originY: center.y,
+      };
+    }
+  };
+  placeCirclePoints();
 
   // Compute foot-of-perpendicular for "line distance" commands.
   for (const { fromPt, segPts, newName } of distanceCmds) {
@@ -3045,6 +3097,8 @@ function compile(content, size) {
     const t = (gy * fx - gx * fy) / det;
     newPtsMap[name] = { x: p1.x + t * ex, y: p1.y + t * ey };
   }
+  placeExistingSpheres();
+  placeCirclePoints();
 
   // Inscribed and circumscribed circles: compute geometry from triangle positions.
   const computedCircleGeoms = [];
