@@ -1032,8 +1032,10 @@ function parseParallels(content) {
 function parseContent(content) {
   const lines = content
     .trim()
+    // Start a new command at each keyword, except right after "label"
+    // (so "label arc O-OX AB ..." stays one command).
     .split(
-      /(?<=\s)(?=(?:triangle|quadrilateral|parallels|label|mark|line|point|circle|area|arc|cube|cuboid|pyramid|cone|cylinder)\b)/,
+      /(?<=\s)(?<!\blabel\s+)(?=(?:triangle|quadrilateral|parallels|label|mark|line|point|circle|area|arc|cube|cuboid|pyramid|cone|cylinder)\b)/,
     )
     .map((s) => s.trim())
     .filter((s) => s.length > 0);
