@@ -425,6 +425,7 @@ shortcut:
 geometry:
 cube new ABCDA1B1C1D1
 sphere inscribe ABCDA1B1C1D1
+sphere inscribe ABCDA1B1C1D1 new S-STU // custom names, default O-OXY
 ```
 )
 
