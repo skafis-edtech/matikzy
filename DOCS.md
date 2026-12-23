@@ -403,32 +403,6 @@ geometry:
 sphere O-OXY
 ```
 
-(inscribing in cube:
-
-```
-geometry:
-cube new ABCDA1B1C1D1
-line segment AC1 -- none
-line segment A1C -- none
-point AC1 intersect A1C new O
-
-line segment DC1 -- none
-line segment D1C -- none
-point DC1 intersect D1C new X
-point DC1 intersect D1C new Y
-
-sphere O-OXY
-```
-
-shortcut:
-```
-geometry:
-cube new ABCDA1B1C1D1
-sphere inscribe ABCDA1B1C1D1
-sphere inscribe ABCDA1B1C1D1 new S-STU // custom names, default O-OXY
-```
-)
-
 ### Another bases
 
 ```
@@ -664,10 +638,31 @@ None, solid, solid light.
 
 ### Shortcuts
 
-Yes, everything is possible with current setup (pretty much). But sometimes it's a bit exhaustive, e.g.:
+Yes, everything is possible with current setup (pretty much). But sometimes it's a bit exhaustive, so for that there are shortcuts.
+
+**Figures from points**
+
+The `new` keyword was used for triangle, circle, quad - all as basis figures. But we can create these things on already existing graphic.
 
 ```
+geometry:
+quadrilateral square new ABCD
+point AB 1:2 new K
+point BC 1:2 new L
+point CD 1:2 new M
+point DA 1:2 new N
 
+// New figures from points
+quadrilateral ABMN
+point MN 1:3 new X
+triangle ACX
+circle D-DN
+sphere D-DN
+```
+
+**Inscribe circle into a quadrilateral**
+
+```
 geometry:
 circle O-OX
 point O-OX 200 new K
@@ -691,37 +686,62 @@ label AB 9
 label BC 10
 label CD x
 label AD 6 -- right
-
 ```
 
-All this just to draw inscribed circle into a quadrilateral.
-
-... WIP
-
-**Figures from points**
-
-The `new` keyword was used for triangle, circle, quad - all as basis figures. But we can create these things on already existing graphic.
+Shortcut:
 
 ```
-
-geometry:
-quadrilateral square new ABCD
-point AB 1:2 new K
-point BC 1:2 new L
-point CD 1:2 new M
-point DA 1:2 new N
-
-// New figures from points
-quadrilateral ABMN
-point MN 1:3 new X
-triangle ACX
-circle D-DN
-
+TODO
 ```
 
-**Inscribing and circumscribing for quad**
+
+**Circumscribing quadrilateral**
 
 TODO...
+
+**Inscribing sphere in a cube**
+
+```
+geometry:
+cube new ABCDA1B1C1D1
+line segment AC1 -- none
+line segment A1C -- none
+point AC1 intersect A1C new O
+
+line segment DC1 -- none
+line segment D1C -- none
+point DC1 intersect D1C new X
+point DC1 intersect D1C new Y
+
+sphere O-OXY
+```
+
+shortcut:
+```
+geometry:
+cube new ABCDA1B1C1D1
+sphere inscribe ABCDA1B1C1D1 new O-OXY
+```
+
+**Circumscribing sphere around a cube**
+
+```
+geometry:
+cube new ABCDA1B1C1D1
+line segment AC1 -- none
+line segment A1C -- none
+point AC1 intersect A1C new O 
+
+sphere O-OC1X % Yes it's a mess with the elipse naming with X...
+```
+
+Shortcut:
+
+```
+geometry:
+cube new ABCDA1B1C1D1
+sphere circumscribe ABCDA1B1C1D1 new O-OXY
+```
 
 ### From basic principles
 
