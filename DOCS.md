@@ -699,7 +699,7 @@ TODO
 
 TODO...
 
-**Inscribing sphere in a cube**
+**Inscribing sphere in a cube (not exact!)**
 
 ```
 geometry:
@@ -723,7 +723,7 @@ cube new ABCDA1B1C1D1
 sphere inscribe ABCDA1B1C1D1 new O-OXY
 ```
 
-**Circumscribing sphere around a cube**
+**Circumscribing sphere around a cube (not exact!)**
 
 ```
 geometry:
