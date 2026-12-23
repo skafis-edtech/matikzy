@@ -255,6 +255,7 @@ cylinder 2 4 new O-OX-O1-O1X1        ← radius 2, height 4 (these are defaults)
 sphere 2 new O-OXY                   ← radius 2 (default)
 sphere O-OXY                         ← from existing O and X (radius |OX|); Y used if it exists, else created
 sphere inscribe ABCDA1B1C1D1 [new O-OXY]  ← sphere inscribed in that cube: O = cube center, X = center of face DCC1D1
+sphere circumscribe ABCDA1B1C1D1 [new O-OXY]  ← sphere around that cube: O = cube center, radius |OC1|, X and Y both at 0° (right end of equator)
 ```
 - Cone: S=apex, O=base center, X=base rim point
 - Cylinder: O/OX = bottom center/rim, O1/O1X1 = top center/rim

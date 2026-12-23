@@ -1220,7 +1220,7 @@ function parseContent(content) {
         (ws[ni + 1] ?? "O-OXY").split("-").forEach((part) =>
           splitPointNames(part).forEach((n) => circleNewNames.add(n))
         );
-      else if (ws[1] === "inscribe")
+      else if (ws[1] === "inscribe" || ws[1] === "circumscribe")
         ["O", "X", "Y"].forEach((n) => circleNewNames.add(n)); // default O-OXY
       else if (ws[1] && ws[1].includes("-")) {
         // sphere O-OXY from existing O, X: only Y may be new
@@ -1808,9 +1808,13 @@ function parseContent(content) {
       //   if it exists, otherwise created at the right end of the equator
       // sphere inscribe ABCDA1B1C1D1 [new O-OXY]  →  sphere inscribed in a cube:
       //   O = cube center, X = center of face DCC1D1 (touch point), Y as above
+      // sphere circumscribe ABCDA1B1C1D1 [new O-OXY]  →  sphere around a cube:
+      //   O = cube center, radius |OC1|, X and Y both at 0° (right end of the equator)
       let i = 1;
       let inscribe = null;
-      if (words[1] === "inscribe") {
+      let fit = null;
+      if (words[1] === "inscribe" || words[1] === "circumscribe") {
+        fit = words[1];
         inscribe = splitPointNames(words[2] ?? "");
         i = 3;
       }
@@ -1820,9 +1824,9 @@ function parseContent(content) {
         !!inscribe ||
         (customRadius === null && words[i] !== "new" && (words[i] ?? "").includes("-"));
       if (inscribe && inscribe.length !== 8) {
-        extraErrors.push(`"sphere inscribe": expects the 8 points of a cube (e.g. "sphere inscribe ABCDA1B1C1D1")`);
+        extraErrors.push(`"sphere ${fit}": expects the 8 points of a cube (e.g. "sphere ${fit} ABCDA1B1C1D1")`);
       } else if (inscribe && words[i] !== undefined && words[i] !== "new") {
-        extraErrors.push(`"sphere inscribe": expected "new" before the sphere name (e.g. "sphere inscribe ABCDA1B1C1D1 new O-OXY")`);
+        extraErrors.push(`"sphere ${fit}": expected "new" before the sphere name (e.g. "sphere ${fit} ABCDA1B1C1D1 new O-OXY")`);
       } else if (!fromExisting && words[i] !== "new") {
         extraErrors.push(`"sphere": requires "new" before the name (e.g. "sphere new O-OXY"), or existing points (e.g. "sphere O-OXY")`);
       } else {
@@ -1845,7 +1849,7 @@ function parseContent(content) {
           const internalR = `__sphR_${idx}__`;
           const outlineName = `${center}-${center}${xName}`;
           const equatorName = `${center}-${center}${yName}`;
-          sphereCmds.push({ center, xName, yName, internalL, internalR, customRadius, fromExisting, inscribe });
+          sphereCmds.push({ center, xName, yName, internalL, internalR, customRadius, fromExisting, inscribe, fit });
           circleCmds.push({
             name: outlineName, center, radiusSide: `${center}${xName}`,
             northPt: xName, hScale: 1, customRadius, fromExisting, sphere: true,
@@ -2393,12 +2397,12 @@ function syntaxCheck(content) {
       errors.push(`"cylinder": all 4 point names (bottomCenter, bottomRim, topCenter, topRim) must be distinct`);
   }
 
-  for (const { center, xName, yName, fromExisting, inscribe } of sphereCmds) {
+  for (const { center, xName, yName, fromExisting, inscribe, fit } of sphereCmds) {
     if (new Set([center, xName, yName]).size !== 3)
       errors.push(`"sphere": center and the two rim point names must all be distinct (e.g. "sphere new O-OXY")`);
     else if (inscribe) {
       if (!cubeCmds.some((c) => c.pts.join(",") === inscribe.join(",")))
-        errors.push(`"sphere inscribe ${inscribe.join("")}": no cube with these points (e.g. "cube new ABCDA1B1C1D1")`);
+        errors.push(`"sphere ${fit} ${inscribe.join("")}": no cube with these points (e.g. "cube new ABCDA1B1C1D1")`);
     } else if (fromExisting) {
       const unknownPts = [center, xName].filter((n) => !allKnownNames.has(n));
       if (unknownPts.length)
@@ -2981,16 +2985,23 @@ function compile(content, size) {
   }
   const createdSphereY = new Set();
   const placeExistingSpheres = () => {
-    for (const { center, xName, yName, internalL, internalR, fromExisting, inscribe } of sphereCmds) {
+    for (const { center, xName, yName, internalL, internalR, fromExisting, inscribe, fit } of sphereCmds) {
       if (!fromExisting) continue;
       if (inscribe) {
-        // Cube ABCDA1B1C1D1: center = mid A–C1, touch point = center of face DCC1D1.
+        // Cube ABCDA1B1C1D1: center = mid A–C1; inscribe touches face DCC1D1 at its center.
         const A = lookupPt(inscribe[0]),
           D = lookupPt(inscribe[3]),
           C1 = lookupPt(inscribe[6]);
         if (!A || !D || !C1) continue;
-        newPtsMap[center] = { x: (A.x + C1.x) / 2, y: (A.y + C1.y) / 2, pos: "above right" };
-        newPtsMap[xName] = { x: (D.x + C1.x) / 2, y: (D.y + C1.y) / 2, pos: "above right" };
+        const O = { x: (A.x + C1.x) / 2, y: (A.y + C1.y) / 2 };
+        newPtsMap[center] = { ...O, pos: "above right" };
+        if (fit === "circumscribe") {
+          // Through all 8 vertices: radius |OC1|, X at 0° (Y gets created there too).
+          const R = Math.hypot(C1.x - O.x, C1.y - O.y);
+          newPtsMap[xName] = { x: O.x + R, y: O.y, originX: O.x, originY: O.y, pos: "below right" };
+        } else {
+          newPtsMap[xName] = { x: (D.x + C1.x) / 2, y: (D.y + C1.y) / 2, pos: "above right" };
+        }
       }
       const cp = lookupPt(center),
         xp = lookupPt(xName);
