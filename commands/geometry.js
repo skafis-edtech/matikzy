@@ -1038,6 +1038,14 @@ function parseParallels(content) {
 
 // Regular circles plus the ones from "circle inscribe/circumscribe", so that
 // point / tangent / label arc commands can reference those too.
+const CIRCLE_STYLES = ["solid", "dotted", "dashed", "thick", "none"];
+// TikZ options for a circle's "-- style" (null when hidden).
+function circleDrawOpts(style) {
+  if (style === "none") return null;
+  if (style === "thick") return "line width=3pt";
+  return "line width=1.5pt" + (style === "dotted" ? ",dotted" : style === "dashed" ? ",dashed" : "");
+}
+
 function allCircles(circleCmds, inscribedCircleCmds, circumscribedCircleCmds) {
   return [
     ...circleCmds,
@@ -1249,7 +1257,7 @@ function parseContent(content) {
   ]);
 
   for (const line of commandLines) {
-    const words = line.split(/\s+/);
+    let words = line.split(/\s+/);
     if (words[0] === "label") {
       if (words.length < 2) {
         extraErrors.push(
@@ -1517,6 +1525,13 @@ function parseContent(content) {
         }
       }
     } else if (words[0] === "circle") {
+      // Optional "-- style" at the end: solid | dotted | dashed | thick | none
+      let circleStyle = null;
+      const styleIdx = words.indexOf("--");
+      if (styleIdx !== -1) {
+        circleStyle = words.slice(styleIdx + 1).join(" ");
+        words = words.slice(0, styleIdx);
+      }
       if (words[1] === "inscribe" || words[1] === "circumscribe") {
         const circleType = words[1];
         const ni = words.indexOf("new");
@@ -1543,6 +1558,7 @@ function parseContent(content) {
                 center,
                 northPt,
                 touchNames: words.slice(ni + 2),
+                style: circleStyle,
               });
             } else {
               circumscribedCircleCmds.push({
@@ -1550,6 +1566,7 @@ function parseContent(content) {
                 circleName,
                 center,
                 northPt,
+                style: circleStyle,
               });
             }
           }
@@ -1569,6 +1586,7 @@ function parseContent(content) {
             radiusSide,
             northPt,
             fromExisting: true,
+            style: circleStyle,
           });
         } else if (isCustomRadius) {
           // circle 5 new O-OX  (custom radius)
@@ -1591,7 +1609,7 @@ function parseContent(content) {
               const northPt = stripCenter(center, radiusSide);
               const hWord = words.find((w) => /^>>h\d*\.?\d+$/.test(w));
               const hScale = hWord ? parseFloat(hWord.slice(3)) : 1;
-              circleCmds.push({ name, center, radiusSide, northPt, hScale, customRadius });
+              circleCmds.push({ name, center, radiusSide, northPt, hScale, customRadius, style: circleStyle });
             }
           }
         } else if (words[1] !== "new") {
@@ -1612,7 +1630,7 @@ function parseContent(content) {
             const northPt = stripCenter(center, radiusSide);
             const hWord = words.find((w) => /^>>h\d*\.?\d+$/.test(w));
             const hScale = hWord ? parseFloat(hWord.slice(3)) : 1;
-            circleCmds.push({ name, center, radiusSide, northPt, hScale });
+            circleCmds.push({ name, center, radiusSide, northPt, hScale, style: circleStyle });
           }
         }
       }
@@ -2117,6 +2135,10 @@ function syntaxCheck(content) {
         ).map((v) => v.label);
 
   const circles = allCircles(circleCmds, inscribedCircleCmds, circumscribedCircleCmds);
+  for (const c of [...circleCmds, ...inscribedCircleCmds, ...circumscribedCircleCmds]) {
+    if (c.style != null && !CIRCLE_STYLES.includes(c.style))
+      errors.push(`"circle": unknown style "${c.style}" — use solid, dotted, dashed, thick, or none`);
+  }
   const circleKnownNames = [];
   for (const { center, northPt, sphere } of circleCmds) {
     if (sphere) continue; // sphere names are added below
@@ -2998,7 +3020,7 @@ function compile(content, size) {
   }
   // Inscribed and circumscribed circles: compute geometry from triangle positions.
   const computedCircleGeoms = [];
-  for (const { triSpec, center, northPt, touchNames } of inscribedCircleCmds) {
+  for (const { triSpec, center, northPt, touchNames, style } of inscribedCircleCmds) {
     const triIdx = splitPointNames(triSpec)
       .map((c) => labels.findIndex((l) => l.label === c));
     if (triIdx.some((i) => i === -1)) continue;
@@ -3049,9 +3071,9 @@ function compile(content, size) {
         originY: cy,
       };
     }
-    computedCircleGeoms.push({ cx, cy, r });
+    computedCircleGeoms.push({ cx, cy, r, style });
   }
-  for (const { triSpec, center, northPt } of circumscribedCircleCmds) {
+  for (const { triSpec, center, northPt, style } of circumscribedCircleCmds) {
     const triIdx = splitPointNames(triSpec)
       .map((c) => labels.findIndex((l) => l.label === c));
     if (triIdx.some((i) => i === -1)) continue;
@@ -3078,7 +3100,7 @@ function compile(content, size) {
         originY: cy,
         pos: "right",
       };
-    computedCircleGeoms.push({ cx, cy, r });
+    computedCircleGeoms.push({ cx, cy, r, style });
   }
 
   const createdSphereY = new Set();
@@ -3675,14 +3697,13 @@ function compile(content, size) {
           );
         }
       } else {
-        if (hScale !== 1) {
-          lines.push(
-            `\\draw[line width=1.5pt] (${f(ccx)},${f(ccy)}) ellipse (${f(R)} and ${f(Ry)});`,
-          );
+        const opts = circleDrawOpts(circleCmd.style);
+        if (!opts) {
+          // -- none: hidden, but its points stay usable
+        } else if (hScale !== 1) {
+          lines.push(`\\draw[${opts}] (${f(ccx)},${f(ccy)}) ellipse (${f(R)} and ${f(Ry)});`);
         } else {
-          lines.push(
-            `\\draw[line width=1.5pt] (${f(ccx)},${f(ccy)}) circle (${f(R)});`,
-          );
+          lines.push(`\\draw[${opts}] (${f(ccx)},${f(ccy)}) circle (${f(R)});`);
         }
       }
     }
@@ -3703,10 +3724,9 @@ function compile(content, size) {
   // Inscribed / circumscribed circles.
   if (computedCircleGeoms.length > 0) {
     lines.push("");
-    for (const { cx, cy, r } of computedCircleGeoms) {
-      lines.push(
-        `\\draw[line width=1.5pt] (${f(cx)},${f(cy)}) circle (${f(r)});`,
-      );
+    for (const { cx, cy, r, style } of computedCircleGeoms) {
+      const opts = circleDrawOpts(style);
+      if (opts) lines.push(`\\draw[${opts}] (${f(cx)},${f(cy)}) circle (${f(r)});`);
     }
   }
   // Cube: draw all 12 edges with hidden-line dashing.

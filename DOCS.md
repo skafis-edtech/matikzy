@@ -246,6 +246,14 @@ default is radius 2, but can be changed with:
 circle 5 new
 ```
 
+Line style:
+
+```
+geometry:
+circle new O-OX -- dashed  % solid (default) | dotted | dashed | thick | none
+circle circumscribe ABC new O-OX -- dotted
+```
+
 ### Triangle as basis
 
 ```
