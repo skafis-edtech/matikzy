@@ -1036,6 +1036,17 @@ function parseParallels(content) {
   return { ptNames, w, h, offset, unknown };
 }
 
+// Regular circles plus the ones from "circle inscribe/circumscribe", so that
+// point / tangent / label arc commands can reference those too.
+function allCircles(circleCmds, inscribedCircleCmds, circumscribedCircleCmds) {
+  return [
+    ...circleCmds,
+    ...[...inscribedCircleCmds, ...circumscribedCircleCmds].map((c) => ({
+      name: c.circleName, center: c.center, northPt: c.northPt, hScale: 1, fromExisting: true, fitted: true,
+    })),
+  ];
+}
+
 function parseContent(content) {
   const lines = content
     .trim()
@@ -2105,6 +2116,7 @@ function syntaxCheck(content) {
           ]
         ).map((v) => v.label);
 
+  const circles = allCircles(circleCmds, inscribedCircleCmds, circumscribedCircleCmds);
   const circleKnownNames = [];
   for (const { center, northPt, sphere } of circleCmds) {
     if (sphere) continue; // sphere names are added below
@@ -2162,7 +2174,7 @@ function syntaxCheck(content) {
     }
   }
   for (const { circleName, arcPts } of arcLabelCmds) {
-    const knownCircle = circleCmds.some((c) => c.name === circleName);
+    const knownCircle = circles.some((c) => c.name === circleName);
     if (!knownCircle)
       errors.push(`"label arc": unknown circle "${circleName}"`);
     if (
@@ -2204,7 +2216,7 @@ function syntaxCheck(content) {
   }
 
   for (const { circleName, angleStr, name } of circlePointCmds) {
-    if (!circleCmds.some((c) => c.name === circleName)) {
+    if (!circles.some((c) => c.name === circleName)) {
       errors.push(`"point": unknown circle "${circleName}"`);
     }
     if (isNaN(parseFloat(angleStr))) {
@@ -2236,7 +2248,7 @@ function syntaxCheck(content) {
   }
 
   for (const { circleName, pointName, newName } of tangentLineCmds) {
-    if (!circleCmds.some((c) => c.name === circleName)) {
+    if (!circles.some((c) => c.name === circleName)) {
       errors.push(`"line tangent": unknown circle "${circleName}"`);
     }
     if (!allKnownNames.has(pointName)) {
@@ -2453,6 +2465,7 @@ function compile(content, size) {
     hasParallels,
     parallelsResult,
   } = parseContent(content);
+  const circles = allCircles(circleCmds, inscribedCircleCmds, circumscribedCircleCmds);
 
   // Labels map directly by position order. No mark = use DEFAULT_SPECIAL_POS.
   const labels = hasTriangle
@@ -2983,162 +2996,6 @@ function compile(content, size) {
     newPtsMap[internalL] = { x: -R, y: 0, originX: 0, originY: 0 };
     newPtsMap[internalR] = { x: R, y: 0, originX: 0, originY: 0 };
   }
-  const createdSphereY = new Set();
-  const placeExistingSpheres = () => {
-    for (const { center, xName, yName, internalL, internalR, fromExisting, inscribe, fit } of sphereCmds) {
-      if (!fromExisting) continue;
-      if (inscribe) {
-        // Cube ABCDA1B1C1D1: center = mid A–C1; inscribe touches face DCC1D1 at its center.
-        const A = lookupPt(inscribe[0]),
-          D = lookupPt(inscribe[3]),
-          C1 = lookupPt(inscribe[6]);
-        if (!A || !D || !C1) continue;
-        const O = { x: (A.x + C1.x) / 2, y: (A.y + C1.y) / 2 };
-        newPtsMap[center] = { ...O, pos: "above right" };
-        if (fit === "circumscribe") {
-          // Through all 8 vertices: radius |OC1|, X at 0° (Y gets created there too).
-          const R = Math.hypot(C1.x - O.x, C1.y - O.y);
-          newPtsMap[xName] = { x: O.x + R, y: O.y, originX: O.x, originY: O.y, pos: "below right" };
-        } else {
-          newPtsMap[xName] = { x: (D.x + C1.x) / 2, y: (D.y + C1.y) / 2, pos: "above right" };
-        }
-      }
-      const cp = lookupPt(center),
-        xp = lookupPt(xName);
-      if (!cp || !xp) continue;
-      const R = Math.hypot(xp.x - cp.x, xp.y - cp.y);
-      const o = { originX: cp.x, originY: cp.y };
-      newPtsMap[internalL] = { x: cp.x - R, y: cp.y, ...o };
-      newPtsMap[internalR] = { x: cp.x + R, y: cp.y, ...o };
-      // Y: keep an existing point; otherwise create it at the right end.
-      if (createdSphereY.has(yName) || !lookupPt(yName)) {
-        createdSphereY.add(yName);
-        newPtsMap[yName] = { x: cp.x + R, y: cp.y, ...o, pos: "below right" };
-      }
-    }
-  };
-  placeExistingSpheres();
-
-  // Compute positions for explicit points on circles. Re-run after
-  // intersection points are known, for circles centred on one of them.
-  const placeCirclePoints = () => {
-    for (const { circleName, angleStr, name } of circlePointCmds) {
-      const circleCmd = circleCmds.find((c) => c.name === circleName);
-      if (!circleCmd) continue;
-      const center = lookupPt(circleCmd.center);
-      if (!center) continue;
-      const R = getCircleR(circleCmd);
-      const hScale = circleCmd.hScale ?? 1;
-      const rad = (parseFloat(angleStr) * Math.PI) / 180;
-      newPtsMap[name] = {
-        x: center.x + R * Math.cos(rad),
-        y: center.y + R * hScale * Math.sin(rad),
-        originX: center.x,
-        originY: center.y,
-      };
-    }
-  };
-  placeCirclePoints();
-
-  // Compute foot-of-perpendicular for "line distance" commands.
-  for (const { fromPt, segPts, newName } of distanceCmds) {
-    const C = lookupPt(fromPt);
-    const L = lookupPt(segPts[0]);
-    const M = lookupPt(segPts[1]);
-    if (!C || !L || !M) continue;
-    const ex = M.x - L.x, ey = M.y - L.y;
-    const len2 = ex * ex + ey * ey;
-    if (len2 < 1e-12) continue;
-    const t = ((C.x - L.x) * ex + (C.y - L.y) * ey) / len2;
-    newPtsMap[newName] = { x: L.x + t * ex, y: L.y + t * ey };
-  }
-
-  // Compute linear points: point on a line at a given distance from a reference point.
-  // dist is specified in medium-scale units; multiply by geoScale to match rendered size.
-  for (const { lineSpec, refPt, dist, left, newName } of linearPointCmds) {
-    const A = lookupPt(lineSpec[0]);
-    const B = lookupPt(lineSpec[1]);
-    const R = lookupPt(refPt);
-    if (!A || !B || !R) continue;
-    const ex = B.x - A.x, ey = B.y - A.y;
-    const len = Math.hypot(ex, ey);
-    if (len < 1e-10) continue;
-    const ux = ex / len, uy = ey / len;
-    const sign = left ? -1 : 1;
-    const scaledDist = dist * geoScale;
-    newPtsMap[newName] = {
-      x: R.x + sign * scaledDist * ux,
-      y: R.y + sign * scaledDist * uy,
-    };
-  }
-
-  // Parallel / perpendicular lines: place the second point D on the derived line through C.
-  for (const { lineKind, refSegNames, throughPt, newName } of parallelPerpLineCmds) {
-    const pA = lookupPt(refSegNames[0]);
-    const pB = lookupPt(refSegNames[1]);
-    const pC = lookupPt(throughPt);
-    if (!pA || !pB || !pC) continue;
-    const dx = pB.x - pA.x, dy = pB.y - pA.y;
-    const len = Math.hypot(dx, dy);
-    if (len < 1e-10) continue;
-    const ux = dx / len, uy = dy / len;
-    // Direction of the new line: same as AB for parallel, perpendicular for perpendicular.
-    const dirX = lineKind === "parallel" ? ux : -uy;
-    const dirY = lineKind === "parallel" ? uy :  ux;
-    newPtsMap[newName] = {
-      x: pC.x + dirX * circleR,
-      y: pC.y + dirY * circleR,
-    };
-  }
-
-  // Tangent line: place new point B along the tangent at the given circle/ellipse point.
-  for (const { circleName, pointName, newName } of tangentLineCmds) {
-    const circleCmd = circleCmds.find((c) => c.name === circleName);
-    if (!circleCmd) continue;
-    const center = lookupPt(circleCmd.center);
-    const pt = lookupPt(pointName);
-    if (!center || !pt) continue;
-    const hScale = circleCmd.hScale ?? 1;
-    const rdx = pt.x - center.x,
-      rdy = pt.y - center.y;
-    // Ellipse tangent at (rdx, rdy) with semi-axes (R, R·hScale):
-    // parametric derivative = (-a·sinθ, b·cosθ) = (-rdy/hScale, rdx·hScale)
-    const tx_raw = -rdy / hScale,
-      ty_raw = rdx * hScale;
-    const tlen = Math.hypot(tx_raw, ty_raw);
-    if (tlen < 1e-10) continue;
-    const tx = tx_raw / tlen,
-      ty = ty_raw / tlen;
-    const bOff = circleR * 0.7;
-    newPtsMap[newName] = {
-      x: pt.x + bOff * tx,
-      y: pt.y + bOff * ty,
-      originX: center.x,
-      originY: center.y,
-    };
-  }
-
-  // Compute positions for line-line intersection points (after all other points are placed).
-  for (const { spec1, spec2, name } of intersectPointCmds) {
-    const p1 = lookupPt(spec1[0]),
-      p2 = lookupPt(spec1[1]);
-    const p3 = lookupPt(spec2[0]),
-      p4 = lookupPt(spec2[1]);
-    if (!p1 || !p2 || !p3 || !p4) continue;
-    const ex = p2.x - p1.x,
-      ey = p2.y - p1.y;
-    const fx = p4.x - p3.x,
-      fy = p4.y - p3.y;
-    const det = ey * fx - ex * fy;
-    if (Math.abs(det) < 1e-10) continue; // parallel
-    const gx = p3.x - p1.x,
-      gy = p3.y - p1.y;
-    const t = (gy * fx - gx * fy) / det;
-    newPtsMap[name] = { x: p1.x + t * ex, y: p1.y + t * ey };
-  }
-  placeExistingSpheres();
-  placeCirclePoints();
-
   // Inscribed and circumscribed circles: compute geometry from triangle positions.
   const computedCircleGeoms = [];
   for (const { triSpec, center, northPt, touchNames } of inscribedCircleCmds) {
@@ -3223,6 +3080,163 @@ function compile(content, size) {
       };
     computedCircleGeoms.push({ cx, cy, r });
   }
+
+  const createdSphereY = new Set();
+  const placeExistingSpheres = () => {
+    for (const { center, xName, yName, internalL, internalR, fromExisting, inscribe, fit } of sphereCmds) {
+      if (!fromExisting) continue;
+      if (inscribe) {
+        // Cube ABCDA1B1C1D1: center = mid A–C1; inscribe touches face DCC1D1 at its center.
+        const A = lookupPt(inscribe[0]),
+          D = lookupPt(inscribe[3]),
+          C1 = lookupPt(inscribe[6]);
+        if (!A || !D || !C1) continue;
+        const O = { x: (A.x + C1.x) / 2, y: (A.y + C1.y) / 2 };
+        newPtsMap[center] = { ...O, pos: "above right" };
+        if (fit === "circumscribe") {
+          // Through all 8 vertices: radius |OC1|, X at 0° (Y gets created there too).
+          const R = Math.hypot(C1.x - O.x, C1.y - O.y);
+          newPtsMap[xName] = { x: O.x + R, y: O.y, originX: O.x, originY: O.y, pos: "below right" };
+        } else {
+          newPtsMap[xName] = { x: (D.x + C1.x) / 2, y: (D.y + C1.y) / 2, pos: "above right" };
+        }
+      }
+      const cp = lookupPt(center),
+        xp = lookupPt(xName);
+      if (!cp || !xp) continue;
+      const R = Math.hypot(xp.x - cp.x, xp.y - cp.y);
+      const o = { originX: cp.x, originY: cp.y };
+      newPtsMap[internalL] = { x: cp.x - R, y: cp.y, ...o };
+      newPtsMap[internalR] = { x: cp.x + R, y: cp.y, ...o };
+      // Y: keep an existing point; otherwise create it at the right end.
+      if (createdSphereY.has(yName) || !lookupPt(yName)) {
+        createdSphereY.add(yName);
+        newPtsMap[yName] = { x: cp.x + R, y: cp.y, ...o, pos: "below right" };
+      }
+    }
+  };
+  placeExistingSpheres();
+
+  // Compute positions for explicit points on circles. Re-run after
+  // intersection points are known, for circles centred on one of them.
+  const placeCirclePoints = () => {
+    for (const { circleName, angleStr, name } of circlePointCmds) {
+      const circleCmd = circles.find((c) => c.name === circleName);
+      if (!circleCmd) continue;
+      const center = lookupPt(circleCmd.center);
+      if (!center) continue;
+      const R = getCircleR(circleCmd);
+      const hScale = circleCmd.hScale ?? 1;
+      const rad = (parseFloat(angleStr) * Math.PI) / 180;
+      newPtsMap[name] = {
+        x: center.x + R * Math.cos(rad),
+        y: center.y + R * hScale * Math.sin(rad),
+        originX: center.x,
+        originY: center.y,
+      };
+    }
+  };
+  placeCirclePoints();
+
+  // Compute foot-of-perpendicular for "line distance" commands.
+  for (const { fromPt, segPts, newName } of distanceCmds) {
+    const C = lookupPt(fromPt);
+    const L = lookupPt(segPts[0]);
+    const M = lookupPt(segPts[1]);
+    if (!C || !L || !M) continue;
+    const ex = M.x - L.x, ey = M.y - L.y;
+    const len2 = ex * ex + ey * ey;
+    if (len2 < 1e-12) continue;
+    const t = ((C.x - L.x) * ex + (C.y - L.y) * ey) / len2;
+    newPtsMap[newName] = { x: L.x + t * ex, y: L.y + t * ey };
+  }
+
+  // Compute linear points: point on a line at a given distance from a reference point.
+  // dist is specified in medium-scale units; multiply by geoScale to match rendered size.
+  for (const { lineSpec, refPt, dist, left, newName } of linearPointCmds) {
+    const A = lookupPt(lineSpec[0]);
+    const B = lookupPt(lineSpec[1]);
+    const R = lookupPt(refPt);
+    if (!A || !B || !R) continue;
+    const ex = B.x - A.x, ey = B.y - A.y;
+    const len = Math.hypot(ex, ey);
+    if (len < 1e-10) continue;
+    const ux = ex / len, uy = ey / len;
+    const sign = left ? -1 : 1;
+    const scaledDist = dist * geoScale;
+    newPtsMap[newName] = {
+      x: R.x + sign * scaledDist * ux,
+      y: R.y + sign * scaledDist * uy,
+    };
+  }
+
+  // Parallel / perpendicular lines: place the second point D on the derived line through C.
+  for (const { lineKind, refSegNames, throughPt, newName } of parallelPerpLineCmds) {
+    const pA = lookupPt(refSegNames[0]);
+    const pB = lookupPt(refSegNames[1]);
+    const pC = lookupPt(throughPt);
+    if (!pA || !pB || !pC) continue;
+    const dx = pB.x - pA.x, dy = pB.y - pA.y;
+    const len = Math.hypot(dx, dy);
+    if (len < 1e-10) continue;
+    const ux = dx / len, uy = dy / len;
+    // Direction of the new line: same as AB for parallel, perpendicular for perpendicular.
+    const dirX = lineKind === "parallel" ? ux : -uy;
+    const dirY = lineKind === "parallel" ? uy :  ux;
+    newPtsMap[newName] = {
+      x: pC.x + dirX * circleR,
+      y: pC.y + dirY * circleR,
+    };
+  }
+
+  // Tangent line: place new point B along the tangent at the given circle/ellipse point.
+  for (const { circleName, pointName, newName } of tangentLineCmds) {
+    const circleCmd = circles.find((c) => c.name === circleName);
+    if (!circleCmd) continue;
+    const center = lookupPt(circleCmd.center);
+    const pt = lookupPt(pointName);
+    if (!center || !pt) continue;
+    const hScale = circleCmd.hScale ?? 1;
+    const rdx = pt.x - center.x,
+      rdy = pt.y - center.y;
+    // Ellipse tangent at (rdx, rdy) with semi-axes (R, R·hScale):
+    // parametric derivative = (-a·sinθ, b·cosθ) = (-rdy/hScale, rdx·hScale)
+    const tx_raw = -rdy / hScale,
+      ty_raw = rdx * hScale;
+    const tlen = Math.hypot(tx_raw, ty_raw);
+    if (tlen < 1e-10) continue;
+    const tx = tx_raw / tlen,
+      ty = ty_raw / tlen;
+    const bOff = circleR * 0.7;
+    newPtsMap[newName] = {
+      x: pt.x + bOff * tx,
+      y: pt.y + bOff * ty,
+      originX: center.x,
+      originY: center.y,
+    };
+  }
+
+  // Compute positions for line-line intersection points (after all other points are placed).
+  for (const { spec1, spec2, name } of intersectPointCmds) {
+    const p1 = lookupPt(spec1[0]),
+      p2 = lookupPt(spec1[1]);
+    const p3 = lookupPt(spec2[0]),
+      p4 = lookupPt(spec2[1]);
+    if (!p1 || !p2 || !p3 || !p4) continue;
+    const ex = p2.x - p1.x,
+      ey = p2.y - p1.y;
+    const fx = p4.x - p3.x,
+      fy = p4.y - p3.y;
+    const det = ey * fx - ex * fy;
+    if (Math.abs(det) < 1e-10) continue; // parallel
+    const gx = p3.x - p1.x,
+      gy = p3.y - p1.y;
+    const t = (gy * fx - gx * fy) / det;
+    newPtsMap[name] = { x: p1.x + t * ex, y: p1.y + t * ey };
+  }
+  placeExistingSpheres();
+  placeCirclePoints();
+
 
   // Bounding box of all content, used to clip full-line draw commands.
   const bbMargin = { small: 0.5, medium: 0.8, large: 1.2 }[size];
@@ -3758,7 +3772,7 @@ function compile(content, size) {
       const lp1 = lookupPt(pointName),
         lp2 = lookupPt(newName);
       if (lp1 && lp2 && segmentCoversLine(lp1, lp2)) continue;
-      const circleCmd = circleCmds.find((c) => c.name === circleName);
+      const circleCmd = circles.find((c) => c.name === circleName);
       if (!circleCmd) continue;
       const center = lookupPt(circleCmd.center);
       const pt = lookupPt(pointName);
@@ -4060,7 +4074,7 @@ function compile(content, size) {
   if (arcLabelCmds.length > 0) {
     lines.push("");
     for (const { circleName, arcPts, bigger, text } of arcLabelCmds) {
-      const circleCmd = circleCmds.find((c) => c.name === circleName);
+      const circleCmd = circles.find((c) => c.name === circleName);
       if (!circleCmd) continue;
       const ctr = lookupPt(circleCmd.center);
       if (!ctr) continue;
