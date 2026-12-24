@@ -672,7 +672,7 @@ sphere D-DN
 
 ```
 geometry:
-circle O-OX
+circle new O-OX
 point O-OX 200 new K
 point O-OX 100 new L
 point O-OX 340 new M
@@ -689,6 +689,7 @@ line segment AB
 line segment BC
 line segment CD
 line segment AD
+% then label
 label A label B label C label D
 label AB 9
 label BC 10
@@ -699,7 +700,13 @@ label AD 6 -- right
 Shortcut:
 
 ```
-TODO
+geometry:
+circle new O-OX
+quadrilateral circumscribe O-OX 100 200 260 340 new ABCD K L M N % default are these angles
+quadrilateral trapezoid circumscribe O-OX new ABCD % angles 90 160 270 40 (ABCD always goes from bottom left corner clockwise, like the square)
+quadrilateral trapezoid isosceles circumscribe O-OX new ABCD % angles 90 150 270 30
+quadrilateral trapezoid right circumscribe O-OX new ABCD % angles 90 180 270 40
+quadrilateral circumscribe O-OX new ABCD K L M N % optional tangent points on AB, BC, CD, DA
 ```
 
 

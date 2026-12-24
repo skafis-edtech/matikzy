@@ -1046,6 +1046,41 @@ function circleDrawOpts(style) {
   return "line width=1.5pt" + (style === "dotted" ? ",dotted" : style === "dashed" ? ",dashed" : "");
 }
 
+// "quadrilateral [type] circumscribe O-OX [a b c d] new ABCD [K L M N]":
+// a quadrilateral circumscribed around a circle, given by the 4 tangent-point angles.
+const QUAD_CIRCUM_ANGLES = {
+  "": [100, 200, 260, 340],
+  trapezoid: [90, 160, 270, 40],
+  "trapezoid isosceles": [90, 150, 270, 30],
+  "trapezoid right": [90, 180, 270, 40],
+};
+function parseQuadCircumscribe(words) {
+  const ci = words.indexOf("circumscribe");
+  // type words in any order: "trapezoid isosceles" = "isosceles trapezoid"
+  const typeWords = words.slice(1, ci);
+  const typeKey = typeWords.includes("trapezoid")
+    ? ["trapezoid", ...typeWords.filter((w) => w !== "trapezoid")].join(" ")
+    : typeWords.join(" ");
+  const res = { circleName: words[ci + 1] ?? "", angles: null, pts: ["A", "B", "C", "D"], touchNames: [], errors: [] };
+  if (!(typeKey in QUAD_CIRCUM_ANGLES))
+    res.errors.push(`"quadrilateral circumscribe": unknown type "${words.slice(1, ci).join(" ")}" — use none, trapezoid, trapezoid isosceles, or trapezoid right`);
+  let i = ci + 2;
+  const nums = [];
+  while (i < words.length && /^-?\d+(?:\.\d+)?$/.test(words[i])) nums.push(parseFloat(words[i++]));
+  if (nums.length && nums.length !== 4)
+    res.errors.push(`"quadrilateral circumscribe": expects 4 tangent-point angles, got ${nums.length}`);
+  res.angles = nums.length === 4 ? nums : QUAD_CIRCUM_ANGLES[typeKey] ?? QUAD_CIRCUM_ANGLES[""];
+  if (i < words.length) {
+    if (words[i] !== "new") {
+      res.errors.push(`"quadrilateral circumscribe": expected "new" before the name (e.g. "quadrilateral circumscribe O-OX new ABCD")`);
+    } else {
+      if (words[i + 1]) res.pts = splitPointNames(words[i + 1]);
+      res.touchNames = words.slice(i + 2);
+    }
+  }
+  return res;
+}
+
 function allCircles(circleCmds, inscribedCircleCmds, circumscribedCircleCmds) {
   return [
     ...circleCmds,
@@ -1134,6 +1169,7 @@ function parseContent(content) {
   const coneCmds = [];
   const cylinderCmds = [];
   const sphereCmds = [];
+  const quadCircumCmds = [];
   const extraErrors = [];
   if (hasQuad && quadResult.unknown.length > 0) {
     const qu = quadResult.unknown;
@@ -1178,6 +1214,7 @@ function parseContent(content) {
         if (ni !== -1 && ws[ni + 1]) pointNewNames.add(ws[ni + 1]);
       }
     } else if (ws[0] === "circle") {
+      if (ws.includes("--")) ws.length = ws.indexOf("--"); // drop "-- style"
       const isSpec = ws[1] === "inscribe" || ws[1] === "circumscribe";
       const ni = isSpec ? ws.indexOf("new") : -1;
       const isCustomR = !isSpec && /^\d+(?:\.\d+)?$/.test(ws[1] ?? "");
@@ -1233,6 +1270,9 @@ function parseContent(content) {
           splitPointNames(part).forEach((n) => circleNewNames.add(n))
         );
       }
+    } else if (ws[0] === "quadrilateral" && ws.includes("circumscribe")) {
+      const { pts, touchNames } = parseQuadCircumscribe(ws);
+      [...pts, ...touchNames].forEach((n) => pointNewNames.add(n));
     } else if (ws[0] === "sphere") {
       const ni = ws.indexOf("new");
       if (ni !== -1)
@@ -1643,6 +1683,13 @@ function parseContent(content) {
         type: "triangle",
         pts: splitPointNames(words[1]),
       });
+    } else if (words[0] === "quadrilateral" && words.includes("circumscribe")) {
+      const { errors: qErrors, ...cmd } = parseQuadCircumscribe(words);
+      if (qErrors.length) extraErrors.push(...qErrors);
+      else {
+        quadCircumCmds.push(cmd);
+        secondaryPolyFigureCmds.push({ type: "quadrilateral", pts: cmd.pts });
+      }
     } else if (
       words[0] === "quadrilateral" &&
       words[1] &&
@@ -1926,6 +1973,7 @@ function parseContent(content) {
     coneCmds,
     cylinderCmds,
     sphereCmds,
+    quadCircumCmds,
     hasTriangle,
     hasQuad,
     quadResult,
@@ -1968,6 +2016,7 @@ function syntaxCheck(content) {
     coneCmds,
     cylinderCmds,
     sphereCmds,
+    quadCircumCmds,
     hasTriangle,
     hasQuad,
     quadResult,
@@ -2153,6 +2202,19 @@ function syntaxCheck(content) {
   for (const { center, northPt } of circumscribedCircleCmds) {
     circleKnownNames.push(center);
     if (northPt) circleKnownNames.push(northPt);
+  }
+  for (const { circleName, angles, pts, touchNames } of quadCircumCmds) {
+    const q = `"quadrilateral circumscribe ${circleName}"`;
+    if (!circles.some((c) => c.name === circleName))
+      errors.push(`${q}: unknown circle "${circleName}" (e.g. "circle new O-OX")`);
+    if (pts.length !== 4) errors.push(`${q}: expects 4 point names after "new" (e.g. "new ABCD")`);
+    if (touchNames.length !== 0 && touchNames.length !== 4)
+      errors.push(`${q}: expects 0 or 4 tangent point names after the name, got ${touchNames.length}`);
+    const sorted = angles.map((a) => ((a % 360) + 360) % 360).sort((a, b) => a - b);
+    const gaps = sorted.map((a, k) => (k === 3 ? sorted[0] + 360 : sorted[k + 1]) - a);
+    if (gaps.some((g) => g >= 180 - 1e-9))
+      errors.push(`${q}: neighbouring tangent points must be less than 180° apart (got ${angles.join(" ")})`);
+    circleKnownNames.push(...pts, ...touchNames);
   }
   const allKnownNames = new Set([
     ...vertexNames,
@@ -2481,6 +2543,7 @@ function compile(content, size) {
     coneCmds,
     cylinderCmds,
     sphereCmds,
+    quadCircumCmds,
     hasTriangle,
     hasQuad,
     quadResult,
@@ -2910,20 +2973,25 @@ function compile(content, size) {
     newPtsMap[pD1] = { x: L,       y: H,        pos: "above"       };
   }
 
-  // Compute positions for explicit points on sides.
-  for (const { sideSpec, ratioStr, name } of pointCmds) {
-    const [r1, r2] = ratioStr.split(":").map(Number);
-    const t = r1 / (r1 + r2);
-    const [sp0, sp1] = splitPointNames(sideSpec);
-    const p1 = lookupPt(sp0);
-    const p2 = lookupPt(sp1);
-    if (p1 && p2) {
-      newPtsMap[name] = {
-        x: p1.x + t * (p2.x - p1.x),
-        y: p1.y + t * (p2.y - p1.y),
-      };
+  // Compute positions for explicit points on sides. Re-run once points on
+  // circles / circumscribed quadrilaterals are known.
+  const placeRatioPoints = (onlyMissing = false) => {
+    for (const { sideSpec, ratioStr, name } of pointCmds) {
+      if (onlyMissing && lookupPt(name)) continue;
+      const [r1, r2] = ratioStr.split(":").map(Number);
+      const t = r1 / (r1 + r2);
+      const [sp0, sp1] = splitPointNames(sideSpec);
+      const p1 = lookupPt(sp0);
+      const p2 = lookupPt(sp1);
+      if (p1 && p2) {
+        newPtsMap[name] = {
+          x: p1.x + t * (p2.x - p1.x),
+          y: p1.y + t * (p2.y - p1.y),
+        };
+      }
     }
-  }
+  };
+  placeRatioPoints();
 
   // Circle point positions must be in newPtsMap before draw commands run.
   const circleR = { small: 1.5, medium: 2.0, large: 3.8 }[size];
@@ -3139,6 +3207,37 @@ function compile(content, size) {
   };
   placeExistingSpheres();
 
+  // Quadrilateral circumscribed around a circle: vertices = intersections of
+  // neighbouring tangents; A = bottom-left vertex, then clockwise (like the basis quad).
+  const placeQuadCircum = () => {
+    for (const { circleName, angles, pts, touchNames } of quadCircumCmds) {
+      const circleCmd = circles.find((c) => c.name === circleName);
+      if (!circleCmd) continue;
+      const c = lookupPt(circleCmd.center);
+      if (!c) continue;
+      const R = getCircleR(circleCmd);
+      const t = angles.map((a) => ((a % 360) + 360) % 360).sort((a, b) => a - b);
+      // vertex k lies between tangents t[k] and t[k+1]
+      const verts = t.map((a, k) => {
+        const b = k === 3 ? t[0] + 360 : t[k + 1];
+        const mid = (a + b) / 2, d = R / Math.cos(((b - a) / 2) * Math.PI / 180);
+        return { ang: mid % 360, x: c.x + d * Math.cos(mid * Math.PI / 180), y: c.y + d * Math.sin(mid * Math.PI / 180), k };
+      });
+      const angDist = (a, b) => Math.abs(((a - b + 540) % 360) - 180);
+      const start = verts.reduce((best, v) => (angDist(v.ang, 225) < angDist(best.ang, 225) ? v : best)).k;
+      const ordered = [0, 1, 2, 3].map((j) => verts[(start - j + 4) % 4]); // clockwise
+      ordered.forEach((v, j) => {
+        newPtsMap[pts[j]] = { x: v.x, y: v.y, pos: triLabelPos(v.x, v.y, c.x, c.y) };
+        // side from this vertex to the next one (clockwise) touches the circle at tangent t[v.k]
+        if (touchNames[j]) {
+          const a = (t[v.k] * Math.PI) / 180;
+          const x = c.x + R * Math.cos(a), y = c.y + R * Math.sin(a);
+          newPtsMap[touchNames[j]] = { x, y, originX: c.x, originY: c.y, pos: triLabelPos(x, y, c.x, c.y) };
+        }
+      });
+    }
+  };
+
   // Compute positions for explicit points on circles. Re-run after
   // intersection points are known, for circles centred on one of them.
   const placeCirclePoints = () => {
@@ -3159,6 +3258,8 @@ function compile(content, size) {
     }
   };
   placeCirclePoints();
+  placeQuadCircum();
+  placeRatioPoints(true);
 
   // Compute foot-of-perpendicular for "line distance" commands.
   for (const { fromPt, segPts, newName } of distanceCmds) {
@@ -3258,6 +3359,8 @@ function compile(content, size) {
   }
   placeExistingSpheres();
   placeCirclePoints();
+  placeQuadCircum();
+  placeRatioPoints(true);
 
 
   // Bounding box of all content, used to clip full-line draw commands.

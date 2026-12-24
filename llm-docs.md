@@ -340,6 +340,7 @@ line midsegment KLM KL LM new G H            ← midsegment between midpoints of
 circle inscribe ABC new O-OX K L M    ← K,L,M = tangent points opposite A,B,C
 circle circumscribe ABC new O-OX
 circle new O-OX -- dashed            ← any circle: -- solid | dotted | dashed | thick | none (hidden, points still usable)
+quadrilateral [trapezoid [isosceles|right]] circumscribe O-OX [a b c d] new ABCD [K L M N]  ← quad around circle O-OX; a b c d = tangent-point angles (default 100 200 260 340; trapezoid 90 160 270 40, isosceles 90 150 270 30, right 90 180 270 40); A bottom-left, then clockwise; K L M N = tangent points on AB, BC, CD, DA
 ```
 
 ---
