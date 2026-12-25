@@ -209,13 +209,17 @@ function parseOneTransform(s) {
   return null;
 }
 
+// Colors usable after "--" (same as geometry): "-- dashed red", "-- blue"
+const COLORS = ["blue", "green", "red", "gray"];
+
 function extractStyle(seg) {
-  const m = seg.match(/\s+--\s+(dotted|dashed|solid)\s*$/);
-  if (!m) return { seg, dotted: false, dashed: false };
+  const m = seg.match(/\s+--\s+(dotted|dashed|solid)?\s*(blue|green|red|gray)?\s*$/);
+  if (!m || (!m[1] && !m[2])) return { seg, dotted: false, dashed: false, color: null };
   return {
     seg: seg.slice(0, seg.length - m[0].length),
     dotted: m[1] === "dotted",
     dashed: m[1] === "dashed",
+    color: m[2] ?? null,
   };
 }
 
@@ -662,16 +666,15 @@ function parseAreaLine(line) {
   const rest = m[3].trim();
   const sep = rest.match(/(?:^|\s)--(?:\s|$)/);
   let label = rest,
-    style = "solid";
+    style = "solid",
+    color = null;
   if (sep) {
     label = rest.slice(0, sep.index).trim();
-    style =
-      rest
-        .slice(sep.index + sep[0].length)
-        .trim()
-        .replace(/\s+/g, " ") || "solid";
+    const words = rest.slice(sep.index + sep[0].length).trim().split(/\s+/).filter(Boolean);
+    color = words.find((w) => COLORS.includes(w)) ?? null;
+    style = words.filter((w) => w !== color).join(" ") || "solid";
   }
-  return { area: true, x, y, label, style };
+  return { area: true, x, y, label, style, color };
 }
 
 const AREA_STYLES = ["none", "solid", "solid light"];
@@ -749,10 +752,10 @@ function parseContent(content, defaultExtent = 3) {
     ].flatMap((fn) =>
       segments
         .map((seg) => {
-          const { seg: cleanSeg, dotted, dashed } = extractStyle(seg);
+          const { seg: cleanSeg, dotted, dashed, color } = extractStyle(seg);
           const { clean, transforms, postRanges } = extractTransforms(cleanSeg);
           const g = fn(clean);
-          return g ? { ...g, transforms, postRanges, dotted, dashed } : null;
+          return g ? { ...g, transforms, postRanges, dotted, dashed, color } : null;
         })
         .filter(Boolean),
     ),
@@ -783,7 +786,7 @@ function syntaxCheck(content, defaultExtent = 3) {
     return {
       valid: false,
       errors: [
-        `Unknown area style "${badArea.style}" (use ${AREA_STYLES.join(", ")})`,
+        `Unknown area style "${badArea.style}" (use ${AREA_STYLES.join(", ")}, optionally with a color: ${COLORS.join(", ")})`,
       ],
     };
   return { valid: true };
@@ -1303,7 +1306,7 @@ function compile(content, grid = false, defaultExtent = 3, tikzScale = 1) {
         const pts = poly.map((p) => `(${fA(p[0])},${fA(p[1])})`);
         // Same shades as geometry areas
         if (ag.style !== "none") {
-          const shade = ag.style === "solid light" ? "gray!25" : "gray!55";
+          const shade = `${ag.color ?? "gray"}!${ag.style === "solid light" ? 25 : 55}`;
           lines.push(`\\fill[${shade}] ${pts.join(" -- ")} -- cycle;`);
         }
         if (ag.label && cnt > 0)
@@ -1317,7 +1320,7 @@ function compile(content, grid = false, defaultExtent = 3, tikzScale = 1) {
       const tr = g.transforms || [];
       const pr = g.postRanges || {};
       const f = (n) => parseFloat(n.toFixed(6));
-      const drawOpts = g.dotted ? "thick, dotted" : g.dashed ? "thick, dashed" : "thick";
+      const drawOpts = (g.dotted ? "thick, dotted" : g.dashed ? "thick, dashed" : "thick") + (g.color ? `, ${g.color}` : "");
       // x[a;b] before >> = pre-transform domain → convert to screen coords via invXTr
       // x[a;b] after  >> = post-transform screen coords → use directly
       const xLoEff = pr.xFrom ?? (g.xFrom != null ? invXTr(g.xFrom, tr) : null);

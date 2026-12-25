@@ -66,6 +66,7 @@ One or both bounds may be omitted: `x[2;]`, `x[;3]`.
 ```
 graph line y=2x+1    -- dotted
 graph hyperbola k=1  -- dashed
+graph line y=2x+1    -- dashed red   ← optional color: blue, green, red, gray (alone = solid, e.g. -- blue)
 graph sqrt           -- solid   (default)
 ```
 
@@ -94,7 +95,7 @@ area (2;1) S_1
 area (2;1) S_1 -- solid light   ← lighter grey fill
 area (2;1) S_1 -- none          ← label only, no fill
 ```
-Bucket-fills the enclosed region containing the point. Optional label at center. Optional style after `--`: `solid` (default), `solid light`, `none`.
+Bucket-fills the enclosed region containing the point. Optional label at center. Optional style after `--`: `solid` (default), `solid light`, `none`, optionally followed by a color: blue, green, red, gray (e.g. `-- solid light blue`, `-- red`).
 
 ### angle
 ```
@@ -340,6 +341,7 @@ line midsegment KLM KL LM new G H            ← midsegment between midpoints of
 circle inscribe ABC new O-OX K L M    ← K,L,M = tangent points opposite A,B,C
 circle circumscribe ABC new O-OX
 circle new O-OX -- dashed            ← any circle: -- solid | dotted | dashed | thick | none (hidden, points still usable)
+line AB -- dashed red                ← color after any line/side/arc/circle/area style: blue, green, red, gray (alone = solid, e.g. -- blue; area -- solid light green)
 quadrilateral [trapezoid [isosceles|right]] circumscribe O-OX [a b c d] new ABCD [K L M N]  ← quad around circle O-OX; a b c d = tangent-point angles (default 100 200 260 340; trapezoid 90 160 270 40, isosceles 90 150 270 30, right 90 180 270 40); A bottom-left, then clockwise; K L M N = tangent points on AB, BC, CD, DA
 ```
 

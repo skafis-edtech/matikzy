@@ -69,7 +69,7 @@ graph hyperbola k=-3 x[-1;] >>f(x-1) >>f(x)+3
 graph generic smooth (1;0) ^(2;7) v(3;-1) (4;0)
 ```
 
-`graph` + `<type>` + `<specification>` + `<x and y ranges>` + `<transformations>` + `-- dotted or dashed or solid`
+`graph` + `<type>` + `<specification>` + `<x and y ranges>` + `<transformations>` + `-- dotted or dashed or solid` + `-- blue, green, red, gray`
 
 Types:
 
@@ -141,7 +141,7 @@ area (2;1) S_1 -- solid light
 area (2;1) S_1 -- none
 ```
 
-None (label only), solid (default), solid light.
+None (label only), solid (default), solid light, blue, green, red, gray.
 
 ### Angle
 
@@ -251,6 +251,7 @@ Line style:
 ```
 geometry:
 circle new O-OX -- dashed  % solid (default) | dotted | dashed | thick | none
+circle new O-OX -- dashed red  % blue | green | red | gray
 circle circumscribe ABC new O-OX -- dotted
 ```
 
@@ -562,6 +563,22 @@ line AB -- none
 line AB -- solid
 ```
 
+Possible color change (blue, green, red, gray) for:
+- lines,
+- segments,
+- rays,
+- arrows,
+- parallel/perpendicular lines,
+- sides,
+- arcs and
+- circles.
+
+```
+line AB -- dashed red
+line segment CK -- blue
+arc O-OX KL -- thick green
+```
+
 Also possible to draw a perpendicular line or parallel line:
 
 ```
@@ -642,7 +659,7 @@ area OAB S_1 -- none
 area OAB -- solid light
 ```
 
-None, solid, solid light.
+None, solid, solid light. + blue, green, red, gray.
 
 ### Shortcuts
 

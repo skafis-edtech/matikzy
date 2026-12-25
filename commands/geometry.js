@@ -1039,11 +1039,14 @@ function parseParallels(content) {
 // Regular circles plus the ones from "circle inscribe/circumscribe", so that
 // point / tangent / label arc commands can reference those too.
 const CIRCLE_STYLES = ["solid", "dotted", "dashed", "thick", "none"];
+// Colors usable after "--" (e.g. "-- dashed red", "-- blue", "-- solid light green").
+const COLORS = ["blue", "green", "red", "gray"];
+const colorOpt = (color) => (color ? `,${color}` : "");
 // TikZ options for a circle's "-- style" (null when hidden).
-function circleDrawOpts(style) {
+function circleDrawOpts(style, color) {
   if (style === "none") return null;
-  if (style === "thick") return "line width=3pt";
-  return "line width=1.5pt" + (style === "dotted" ? ",dotted" : style === "dashed" ? ",dashed" : "");
+  if (style === "thick") return "line width=3pt" + colorOpt(color);
+  return "line width=1.5pt" + (style === "dotted" ? ",dotted" : style === "dashed" ? ",dashed" : "") + colorOpt(color);
 }
 
 // "quadrilateral [type] circumscribe O-OX [a b c d] new ABCD [K L M N]":
@@ -1296,8 +1299,20 @@ function parseContent(content) {
     ...circleNewNames,
   ]);
 
+  const colorTargets = [drawCmds, arcDrawCmds, circleCmds, inscribedCircleCmds, circumscribedCircleCmds, areaFillCmds];
   for (const line of commandLines) {
     let words = line.split(/\s+/);
+    let color = null;
+    const styleSep = words[0] === "label" ? -1 : words.indexOf("--");
+    if (styleSep !== -1) {
+      const ci = words.findIndex((w, k) => k > styleSep && COLORS.includes(w));
+      if (ci !== -1) {
+        color = words[ci];
+        words = words.filter((_, k) => k !== ci);
+        if (styleSep === words.length - 1) words.push("solid"); // "-- red" = "-- solid red"
+      }
+    }
+    const targetLens = colorTargets.map((a) => a.length);
     if (words[0] === "label") {
       if (words.length < 2) {
         extraErrors.push(
@@ -1943,6 +1958,11 @@ function parseContent(content) {
     } else {
       extraErrors.push(`Unknown command: "${line}"`);
     }
+    if (color) {
+      const created = colorTargets.flatMap((a, k) => a.slice(targetLens[k]));
+      if (created.length) created.forEach((c) => (c.color = color));
+      else if (!extraErrors.length) extraErrors.push(`"${line}": color is not supported for this command`);
+    }
   }
 
   return {
@@ -2186,7 +2206,7 @@ function syntaxCheck(content) {
   const circles = allCircles(circleCmds, inscribedCircleCmds, circumscribedCircleCmds);
   for (const c of [...circleCmds, ...inscribedCircleCmds, ...circumscribedCircleCmds]) {
     if (c.style != null && !CIRCLE_STYLES.includes(c.style))
-      errors.push(`"circle": unknown style "${c.style}" — use solid, dotted, dashed, thick, or none`);
+      errors.push(`"circle": unknown style "${c.style}" — use solid, dotted, dashed, thick, or none, optionally with a color (${COLORS.join(", ")})`);
   }
   const circleKnownNames = [];
   for (const { center, northPt, sphere } of circleCmds) {
@@ -2268,7 +2288,13 @@ function syntaxCheck(content) {
     )
       errors.push(`"label arc": invalid points "${arcPts}"`);
   }
-  for (const { drawType, pts } of drawCmds) {
+  for (const { style } of areaFillCmds) {
+    if (!["none", "solid", "solid light"].includes(style))
+      errors.push(`"area": unknown style "${style}" — use none, solid, or solid light, optionally with a color (${COLORS.join(", ")})`);
+  }
+  for (const { drawType, pts, lineStyle } of drawCmds) {
+    if (lineStyle != null && !CIRCLE_STYLES.includes(lineStyle))
+      errors.push(`"line${drawType === "line" ? "" : " " + drawType}": unknown style "${lineStyle}" — use solid, dotted, dashed, thick, or none, optionally with a color (${COLORS.join(", ")})`);
     if (!pts || pts.length < 2) {
       errors.push(`"line ${drawType}": expects two point names (e.g. "KL")`);
     } else if (pts[0] === pts[1]) {
@@ -2462,7 +2488,7 @@ function syntaxCheck(content) {
       errors.push(`"arc": invalid points "${arcPts}"`);
     if (!["none", "dotted", "dashed", "solid", "thick"].includes(style))
       errors.push(
-        `"arc": unknown style "${style}" — use solid, dotted, dashed, thick, or none`,
+        `"arc": unknown style "${style}" — use solid, dotted, dashed, thick, or none, optionally with a color (${COLORS.join(", ")})`,
       );
   }
 
@@ -3088,7 +3114,7 @@ function compile(content, size) {
   }
   // Inscribed and circumscribed circles: compute geometry from triangle positions.
   const computedCircleGeoms = [];
-  for (const { triSpec, center, northPt, touchNames, style } of inscribedCircleCmds) {
+  for (const { triSpec, center, northPt, touchNames, style, color } of inscribedCircleCmds) {
     const triIdx = splitPointNames(triSpec)
       .map((c) => labels.findIndex((l) => l.label === c));
     if (triIdx.some((i) => i === -1)) continue;
@@ -3139,9 +3165,9 @@ function compile(content, size) {
         originY: cy,
       };
     }
-    computedCircleGeoms.push({ cx, cy, r, style });
+    computedCircleGeoms.push({ cx, cy, r, style, color });
   }
-  for (const { triSpec, center, northPt, style } of circumscribedCircleCmds) {
+  for (const { triSpec, center, northPt, style, color } of circumscribedCircleCmds) {
     const triIdx = splitPointNames(triSpec)
       .map((c) => labels.findIndex((l) => l.label === c));
     if (triIdx.some((i) => i === -1)) continue;
@@ -3168,7 +3194,7 @@ function compile(content, size) {
         originY: cy,
         pos: "right",
       };
-    computedCircleGeoms.push({ cx, cy, r, style });
+    computedCircleGeoms.push({ cx, cy, r, style, color });
   }
 
   const createdSphereY = new Set();
@@ -3530,15 +3556,11 @@ function compile(content, size) {
 
   const buildFillLines = () => {
     const out = [];
-    for (const { pts, style } of areaFillCmds) {
+    for (const { pts, style, color } of areaFillCmds) {
       if (pts.length < 2 || style === "none") continue;
       const path = buildAreaPath(pts);
       if (!path) continue;
-      if (style === "solid light") {
-        out.push(`\\fill[gray!25] ${path};`);
-      } else {
-        out.push(`\\fill[gray!55] ${path};`);
-      }
+      out.push(`\\fill[${color ?? "gray"}!${style === "solid light" ? 25 : 55}] ${path};`);
     }
     return out;
   };
@@ -3557,7 +3579,7 @@ function compile(content, size) {
     );
     if (cmd) {
       consumedDrawCmds.add(cmd);
-      return cmd.lineStyle;
+      return cmd;
     }
     return null;
   };
@@ -3571,10 +3593,12 @@ function compile(content, size) {
       [p1, p2, lb, lc],
       [p2, p0, lc, la],
     ]) {
-      const style = consumeSideStyle(a, b);
+      const sideCmd = consumeSideStyle(a, b);
+      const style = sideCmd?.lineStyle;
       if (style === "none") continue;
       const sa =
-        style === "dashed" ? ",dashed" : style === "dotted" ? ",dotted" : "";
+        (style === "dashed" ? ",dashed" : style === "dotted" ? ",dotted" : style === "thick" ? ",line width=3pt" : "") +
+        colorOpt(sideCmd?.color);
       lines.push(
         `\\draw[line width=1.5pt${sa}] (${f(pt1.x)},${f(pt1.y)}) -- (${f(pt2.x)},${f(pt2.y)});`,
       );
@@ -3588,10 +3612,12 @@ function compile(content, size) {
       [p2, p3, lc, ld],
       [p3, p0, ld, la],
     ]) {
-      const style = consumeSideStyle(a, b);
+      const sideCmd = consumeSideStyle(a, b);
+      const style = sideCmd?.lineStyle;
       if (style === "none") continue;
       const sa =
-        style === "dashed" ? ",dashed" : style === "dotted" ? ",dotted" : "";
+        (style === "dashed" ? ",dashed" : style === "dotted" ? ",dotted" : style === "thick" ? ",line width=3pt" : "") +
+        colorOpt(sideCmd?.color);
       lines.push(
         `\\draw[line width=1.5pt${sa}] (${f(pt1.x)},${f(pt1.y)}) -- (${f(pt2.x)},${f(pt2.y)});`,
       );
@@ -3600,10 +3626,12 @@ function compile(content, size) {
     // Two parallel lines: A→A1 (bottom) and B→B1 (top), clipped to bounding box.
     const [pA, pA1, pB, pB1] = parallelsResult.ptNames;
     for (const [a, b] of [[pA, pA1], [pB, pB1]]) {
-      const style = consumeSideStyle(a, b);
+      const sideCmd = consumeSideStyle(a, b);
+      const style = sideCmd?.lineStyle;
       if (style === "none") continue;
       const sa =
-        style === "dashed" ? ",dashed" : style === "dotted" ? ",dotted" : "";
+        (style === "dashed" ? ",dashed" : style === "dotted" ? ",dotted" : style === "thick" ? ",line width=3pt" : "") +
+        colorOpt(sideCmd?.color);
       const pt1 = lookupPt(a), pt2 = lookupPt(b);
       if (!pt1 || !pt2) continue;
       const dx = pt2.x - pt1.x, dy = pt2.y - pt1.y;
@@ -3668,7 +3696,7 @@ function compile(content, size) {
     lines.push("");
     for (const cmd of drawCmds) {
       if (consumedDrawCmds.has(cmd)) continue;
-      const { drawType, pts, lineStyle } = cmd;
+      const { drawType, pts, lineStyle, color } = cmd;
       if (lineStyle === "none") continue;
       const idx1 = labels.findIndex((v) => v.label === pts[0]);
       const idx2 = labels.findIndex((v) => v.label === pts[1]);
@@ -3695,6 +3723,7 @@ function compile(content, size) {
           : lineStyle === "dotted"
             ? ",dotted"
             : "";
+      const colorAttr = colorOpt(color);
       if (drawType === "arrow") {
         const aLen = 0.3,
           aWid = 0.13;
@@ -3705,20 +3734,20 @@ function compile(content, size) {
         const rx = bx + aWid * uy,
           ry = by - aWid * ux;
         lines.push(
-          `\\draw[line width=${lineW}${styleAttr}] (${f(p1.x)},${f(p1.y)}) -- (${f(bx)},${f(by)});`,
+          `\\draw[line width=${lineW}${styleAttr}${colorAttr}] (${f(p1.x)},${f(p1.y)}) -- (${f(bx)},${f(by)});`,
         );
         arrowHeads.push(
-          `\\fill (${f(p2.x)},${f(p2.y)}) -- (${f(lx)},${f(ly)}) -- (${f(rx)},${f(ry)}) -- cycle;`,
+          `\\fill${color ? `[${color}]` : ""} (${f(p2.x)},${f(p2.y)}) -- (${f(lx)},${f(ly)}) -- (${f(rx)},${f(ry)}) -- cycle;`,
         );
       } else if (drawType === "segment") {
         lines.push(
-          `\\draw[line width=${lineW}${styleAttr}] (${f(p1.x)},${f(p1.y)}) -- (${f(p2.x)},${f(p2.y)});`,
+          `\\draw[line width=${lineW}${styleAttr}${colorAttr}] (${f(p1.x)},${f(p1.y)}) -- (${f(p2.x)},${f(p2.y)});`,
         );
       } else if (drawType === "ray") {
         const ex = p2.x + extAmt * ux,
           ey = p2.y + extAmt * uy;
         lines.push(
-          `\\draw[line width=${lineW}${styleAttr}] (${f(p1.x)},${f(p1.y)}) -- (${f(ex)},${f(ey)});`,
+          `\\draw[line width=${lineW}${styleAttr}${colorAttr}] (${f(p1.x)},${f(p1.y)}) -- (${f(ex)},${f(ey)});`,
         );
       } else {
         // Clip the infinite line to the padded image bounding box (slab method).
@@ -3738,7 +3767,7 @@ function compile(content, size) {
         }
         if (tMin >= tMax) continue;
         lines.push(
-          `\\draw[line width=${lineW}${styleAttr}] (${f(p1.x + tMin * ux)},${f(p1.y + tMin * uy)}) -- (${f(p1.x + tMax * ux)},${f(p1.y + tMax * uy)});`,
+          `\\draw[line width=${lineW}${styleAttr}${colorAttr}] (${f(p1.x + tMin * ux)},${f(p1.y + tMin * uy)}) -- (${f(p1.x + tMax * ux)},${f(p1.y + tMax * uy)});`,
         );
       }
     }
@@ -3768,7 +3797,7 @@ function compile(content, size) {
       const circleArcCmds = arcDrawCmds.filter((a) => a.circleName === name);
       if (circleArcCmds.length > 0) {
         const normDeg = (a) => ((a % 360) + 360) % 360;
-        for (const { arcPts, bigger, style } of circleArcCmds) {
+        for (const { arcPts, bigger, style, color: arcColor } of circleArcCmds) {
           if (style === "none") continue;
           const pA = lookupPt(arcPts[0]);
           const pB = lookupPt(arcPts[1]);
@@ -3792,7 +3821,7 @@ function compile(content, size) {
           const arcThick = style === "thick";
           const arcLineW = arcThick ? "3pt" : "1.5pt";
           const styleStr =
-            style === "dotted" ? ",dotted" : style === "dashed" ? ",dashed" : "";
+            (style === "dotted" ? ",dotted" : style === "dashed" ? ",dashed" : "") + colorOpt(arcColor);
           const sx = f(ccx + R * Math.cos((startDeg * Math.PI) / 180));
           const sy = f(ccy + Ry * Math.sin((startDeg * Math.PI) / 180));
           lines.push(
@@ -3800,7 +3829,7 @@ function compile(content, size) {
           );
         }
       } else {
-        const opts = circleDrawOpts(circleCmd.style);
+        const opts = circleDrawOpts(circleCmd.style, circleCmd.color);
         if (!opts) {
           // -- none: hidden, but its points stay usable
         } else if (hScale !== 1) {
@@ -3827,8 +3856,8 @@ function compile(content, size) {
   // Inscribed / circumscribed circles.
   if (computedCircleGeoms.length > 0) {
     lines.push("");
-    for (const { cx, cy, r, style } of computedCircleGeoms) {
-      const opts = circleDrawOpts(style);
+    for (const { cx, cy, r, style, color } of computedCircleGeoms) {
+      const opts = circleDrawOpts(style, color);
       if (opts) lines.push(`\\draw[${opts}] (${f(cx)},${f(cy)}) circle (${f(r)});`);
     }
   }
