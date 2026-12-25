@@ -361,7 +361,8 @@ arc O-OX KL bigger       ← major arc (>180°)
 arc O-OX KL -- dotted
 arc O-OX KL -- dashed
 arc O-OX KL -- thick     ← heavier arc (3 pt vs default 1.5 pt)
-arc O-OX KL -- none      ← invisible arc (hides the auto-drawn arc on a circle)
+arc O-OX KL -- none      ← invisible arc; if it's the circle's only arc, the other arc KL is still drawn (circle's style)
+                           (arcs also work on circles from "circle inscribe/circumscribe")
 arc O-OX KL -- solid     ← explicit solid
 ```
 

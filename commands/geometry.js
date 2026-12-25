@@ -2478,7 +2478,7 @@ function syntaxCheck(content) {
   }
 
   for (const { circleName, arcPts, style } of arcDrawCmds) {
-    if (!circleCmds.some((c) => c.name === circleName))
+    if (!circles.some((c) => c.name === circleName))
       errors.push(`"arc": unknown circle "${circleName}"`);
     if (
       arcPts.length !== 2 ||
@@ -3114,7 +3114,7 @@ function compile(content, size) {
   }
   // Inscribed and circumscribed circles: compute geometry from triangle positions.
   const computedCircleGeoms = [];
-  for (const { triSpec, center, northPt, touchNames, style, color } of inscribedCircleCmds) {
+  for (const { triSpec, center, northPt, touchNames, style, color, circleName } of inscribedCircleCmds) {
     const triIdx = splitPointNames(triSpec)
       .map((c) => labels.findIndex((l) => l.label === c));
     if (triIdx.some((i) => i === -1)) continue;
@@ -3165,9 +3165,9 @@ function compile(content, size) {
         originY: cy,
       };
     }
-    computedCircleGeoms.push({ cx, cy, r, style, color });
+    computedCircleGeoms.push({ cx, cy, r, style, color, circleName });
   }
-  for (const { triSpec, center, northPt, style, color } of circumscribedCircleCmds) {
+  for (const { triSpec, center, northPt, style, color, circleName } of circumscribedCircleCmds) {
     const triIdx = splitPointNames(triSpec)
       .map((c) => labels.findIndex((l) => l.label === c));
     if (triIdx.some((i) => i === -1)) continue;
@@ -3194,7 +3194,7 @@ function compile(content, size) {
         originY: cy,
         pos: "right",
       };
-    computedCircleGeoms.push({ cx, cy, r, style, color });
+    computedCircleGeoms.push({ cx, cy, r, style, color, circleName });
   }
 
   const createdSphereY = new Set();
@@ -3773,6 +3773,48 @@ function compile(content, size) {
     }
   }
 
+  // Draws the "arc" commands of a circle; returns false if it has none
+  // (then the whole circle is drawn instead).
+  const drawCircleArcs = (name, ccx, ccy, R, hScale, circleStyle, circleColor) => {
+    let circleArcCmds = arcDrawCmds.filter((a) => a.circleName === name);
+    if (circleArcCmds.length === 0) return false;
+    // A single hidden arc ("arc O-OX AB bigger -- none") keeps the rest of the
+    // circle: the other arc between the same points, in the circle's own style.
+    if (circleArcCmds.length === 1 && circleArcCmds[0].style === "none") {
+      const [a] = circleArcCmds;
+      circleArcCmds = [a, { arcPts: a.arcPts, bigger: !a.bigger, style: circleStyle ?? "solid", color: circleColor }];
+    }
+    const Ry = R * hScale;
+    const normDeg = (a) => ((a % 360) + 360) % 360;
+    for (const { arcPts, bigger, style, color: arcColor } of circleArcCmds) {
+      if (style === "none") continue;
+      const pA = lookupPt(arcPts[0]);
+      const pB = lookupPt(arcPts[1]);
+      if (!pA || !pB) continue;
+      // Recover parametric angles by un-scaling Y
+      const θA = normDeg((Math.atan2((pA.y - ccy) / hScale, pA.x - ccx) * 180) / Math.PI);
+      const θB = normDeg((Math.atan2((pB.y - ccy) / hScale, pB.x - ccx) * 180) / Math.PI);
+      const sweep = (θB - θA + 360) % 360;
+      let startDeg, endDeg;
+      if (!bigger) {
+        if (sweep <= 180) { startDeg = θA; endDeg = θA + sweep; }
+        else { startDeg = θB; endDeg = θB + (360 - sweep); }
+      } else {
+        if (sweep <= 180) { startDeg = θB; endDeg = θB + (360 - sweep); }
+        else { startDeg = θA; endDeg = θA + sweep; }
+      }
+      const arcLineW = style === "thick" ? "3pt" : "1.5pt";
+      const styleStr =
+        (style === "dotted" ? ",dotted" : style === "dashed" ? ",dashed" : "") + colorOpt(arcColor);
+      const sx = f(ccx + R * Math.cos((startDeg * Math.PI) / 180));
+      const sy = f(ccy + Ry * Math.sin((startDeg * Math.PI) / 180));
+      lines.push(
+        `\\draw[line width=${arcLineW}${styleStr}] (${sx},${sy}) arc [start angle=${f(startDeg)}, end angle=${f(endDeg)}, x radius=${f(R)}, y radius=${f(Ry)}];`,
+      );
+    }
+    return true;
+  };
+
   // Circles: draw the circle (or visible arc if hidden); register center + north point as named points.
   if (circleCmds.length > 0) {
     lines.push("");
@@ -3793,42 +3835,8 @@ function compile(content, size) {
         // center and northPt already registered in early-init; don't re-overwrite
         // so that circlePointCmds overrides (e.g. "point O-OX 180 new X") are preserved.
       }
-      const Ry = R * hScale;
-      const circleArcCmds = arcDrawCmds.filter((a) => a.circleName === name);
-      if (circleArcCmds.length > 0) {
-        const normDeg = (a) => ((a % 360) + 360) % 360;
-        for (const { arcPts, bigger, style, color: arcColor } of circleArcCmds) {
-          if (style === "none") continue;
-          const pA = lookupPt(arcPts[0]);
-          const pB = lookupPt(arcPts[1]);
-          if (!pA || !pB) continue;
-          // Recover parametric angles by un-scaling Y
-          const θA = normDeg(
-            (Math.atan2((pA.y - ccy) / hScale, pA.x - ccx) * 180) / Math.PI,
-          );
-          const θB = normDeg(
-            (Math.atan2((pB.y - ccy) / hScale, pB.x - ccx) * 180) / Math.PI,
-          );
-          const sweep = (θB - θA + 360) % 360;
-          let startDeg, endDeg;
-          if (!bigger) {
-            if (sweep <= 180) { startDeg = θA; endDeg = θA + sweep; }
-            else { startDeg = θB; endDeg = θB + (360 - sweep); }
-          } else {
-            if (sweep <= 180) { startDeg = θB; endDeg = θB + (360 - sweep); }
-            else { startDeg = θA; endDeg = θA + sweep; }
-          }
-          const arcThick = style === "thick";
-          const arcLineW = arcThick ? "3pt" : "1.5pt";
-          const styleStr =
-            (style === "dotted" ? ",dotted" : style === "dashed" ? ",dashed" : "") + colorOpt(arcColor);
-          const sx = f(ccx + R * Math.cos((startDeg * Math.PI) / 180));
-          const sy = f(ccy + Ry * Math.sin((startDeg * Math.PI) / 180));
-          lines.push(
-            `\\draw[line width=${arcLineW}${styleStr}] (${sx},${sy}) arc [start angle=${f(startDeg)}, end angle=${f(endDeg)}, x radius=${f(R)}, y radius=${f(Ry)}];`,
-          );
-        }
-      } else {
+      if (!drawCircleArcs(name, ccx, ccy, R, hScale, circleCmd.style, circleCmd.color)) {
+        const Ry = R * hScale;
         const opts = circleDrawOpts(circleCmd.style, circleCmd.color);
         if (!opts) {
           // -- none: hidden, but its points stay usable
@@ -3856,7 +3864,8 @@ function compile(content, size) {
   // Inscribed / circumscribed circles.
   if (computedCircleGeoms.length > 0) {
     lines.push("");
-    for (const { cx, cy, r, style, color } of computedCircleGeoms) {
+    for (const { cx, cy, r, style, color, circleName } of computedCircleGeoms) {
+      if (drawCircleArcs(circleName, cx, cy, r, 1, style, color)) continue;
       const opts = circleDrawOpts(style, color);
       if (opts) lines.push(`\\draw[${opts}] (${f(cx)},${f(cy)}) circle (${f(r)});`);
     }
