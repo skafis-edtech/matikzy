@@ -564,6 +564,60 @@ function isAngleSpec(spec, vertexNames, allPointNames) {
   return names.length === 3 && names.every((n) => pts.has(n));
 }
 
+// ── Point-label collision avoidance ─────────────────────────────────────────
+const LABEL_DIRS = {
+  right: [1, 0], "above right": [1, 1], above: [0, 1], "above left": [-1, 1],
+  left: [-1, 0], "below left": [-1, -1], below: [0, -1], "below right": [1, -1],
+};
+const LABEL_DIR_ORDER = ["right", "above right", "above", "above left", "left", "below left", "below", "below right"];
+
+// Straight strokes already emitted as "\draw[...] (x,y) -- (x,y) ...", split into segments.
+function drawnSegments(lines) {
+  const segs = [];
+  for (const l of lines) {
+    if (!l.startsWith("\\draw") || l.includes(" arc ")) continue;
+    const pts = [...l.matchAll(/\((-?[\d.]+),(-?[\d.]+)\)/g)].map((m) => [+m[1], +m[2]]);
+    for (let i = 0; i + 1 < pts.length; i++) segs.push([pts[i], pts[i + 1]]);
+  }
+  return segs;
+}
+
+// Does segment a-b pass through the open box [x0,x1]×[y0,y1]? (Liang–Barsky)
+function segHitsBox([ax, ay], [bx, by], x0, y0, x1, y1) {
+  let t0 = 0, t1 = 1;
+  const dx = bx - ax, dy = by - ay;
+  for (const [p, q] of [[-dx, ax - x0], [dx, x1 - ax], [-dy, ay - y0], [dy, y1 - ay]]) {
+    if (Math.abs(p) < 1e-12) {
+      if (q <= 0) return false;
+    } else {
+      const r = q / p;
+      if (p < 0) { if (r > t1) return false; if (r > t0) t0 = r; }
+      else { if (r < t0) return false; if (r < t1) t1 = r; }
+    }
+  }
+  return t1 - t0 > 1e-9;
+}
+
+// Keeps defaultPos unless its label box (scale 1.5) would sit on a drawn line;
+// then takes the nearest of the 8 directions whose box is free.
+function avoidLinesPos(x, y, defaultPos, text, segs) {
+  const i0 = LABEL_DIR_ORDER.indexOf(defaultPos);
+  if (i0 === -1 || segs.length === 0) return defaultPos;
+  const chars = String(text).replace(/\\[a-zA-Z]+|[{}_^$\s]/g, (m) => (m.startsWith("\\") ? "x" : "")).length || 1;
+  const w = 0.3 * chars + 0.25, h = 0.6, m = 0.08;
+  const free = (pos) => {
+    const [ux, uy] = LABEL_DIRS[pos];
+    const cx = x + (ux * w) / 2, cy = y + (uy * h) / 2;
+    const x0 = cx - w / 2 + m, x1 = cx + w / 2 - m, y0 = cy - h / 2 + m, y1 = cy + h / 2 - m;
+    return !segs.some(([a, b]) => segHitsBox(a, b, x0, y0, x1, y1));
+  };
+  for (const d of [0, 1, -1, 2, -2, 3, -3, 4]) {
+    const pos = LABEL_DIR_ORDER[(i0 + d + 8) % 8];
+    if (free(pos)) return pos;
+  }
+  return defaultPos;
+}
+
 function dirToAnchor(dx, dy) {
   const ax = Math.abs(dx),
     ay = Math.abs(dy);
@@ -3435,14 +3489,15 @@ function compile(content, size) {
       const curr = lookupPt(na),
         next = lookupPt(nb);
       if (!curr || !next) return false;
-      const hasExplicit = drawCmds.some(
-        (d) =>
-          (d.drawType === "segment" ||
-            d.drawType === "line" ||
-            d.drawType === "ray") &&
-          ((d.pts[0] === na && d.pts[1] === nb) ||
-            (d.pts[0] === nb && d.pts[1] === na)),
-      );
+      const hasExplicit =
+        drawCmds.some(
+          (d) =>
+            (d.drawType === "segment" ||
+              d.drawType === "line" ||
+              d.drawType === "ray") &&
+            ((d.pts[0] === na && d.pts[1] === nb) ||
+              (d.pts[0] === nb && d.pts[1] === na)),
+        ) || isPolygonSide(na, nb);
       return (
         !hasExplicit &&
         curr.originX !== undefined &&
@@ -3515,6 +3570,20 @@ function compile(content, size) {
     return { angA, angB, cx, cy, R };
   };
 
+  // True when na-nb is a side of a drawn triangle/quadrilateral (main or from existing points),
+  // so an area follows the straight side instead of a circle arc between the two points.
+  const polygonPtLists = [
+    ...(hasTriangle || hasQuad ? [labels.map((v) => v.label)] : []),
+    ...secondaryPolyFigureCmds.map((c) => c.pts),
+  ];
+  const isPolygonSide = (na, nb) =>
+    polygonPtLists.some((ps) =>
+      ps.some((p, k) => {
+        const q = ps[(k + 1) % ps.length];
+        return (p === na && q === nb) || (p === nb && q === na);
+      }),
+    );
+
   const buildAreaPath = (pts) => {
     const first = lookupPt(pts[0]);
     if (!first) return null;
@@ -3527,14 +3596,15 @@ function compile(content, size) {
       if (!curr || !next) continue;
       const na = pts[i],
         nb = pts[(i + 1) % n];
-      const hasExplicit = drawCmds.some(
-        (d) =>
-          (d.drawType === "segment" ||
-            d.drawType === "line" ||
-            d.drawType === "ray") &&
-          ((d.pts[0] === na && d.pts[1] === nb) ||
-            (d.pts[0] === nb && d.pts[1] === na)),
-      );
+      const hasExplicit =
+        drawCmds.some(
+          (d) =>
+            (d.drawType === "segment" ||
+              d.drawType === "line" ||
+              d.drawType === "ray") &&
+            ((d.pts[0] === na && d.pts[1] === nb) ||
+              (d.pts[0] === nb && d.pts[1] === na)),
+        ) || isPolygonSide(na, nb);
       const isArcEdge =
         !hasExplicit &&
         curr.originX !== undefined &&
@@ -3977,12 +4047,14 @@ function compile(content, size) {
 
   lines.push("");
 
+  const labelSegs = drawnSegments(lines);
+  const fitPos = (x, y, pos, text) => avoidLinesPos(x, y, pos, text, labelSegs);
   for (const { spec, text, labelPos } of vertexLabelCmds) {
     const idx = labels.findIndex((v) => v.label === spec);
     if (idx !== -1) {
       const { x, y, pos } = positions[idx];
       lines.push(
-        `\\node[${labelPos ?? pos}, scale=1.5] at (${f(x)},${f(y)}) {$${text ?? defaultLabelText(spec)}$};`,
+        `\\node[${labelPos ?? fitPos(x, y, pos, text ?? spec)}, scale=1.5] at (${f(x)},${f(y)}) {$${text ?? defaultLabelText(spec)}$};`,
       );
     } else if (newPtsMap[spec]) {
       const pt = newPtsMap[spec];
@@ -3994,7 +4066,7 @@ function compile(content, size) {
       }
       if (pt.pos) {
         lines.push(
-          `\\node[${pt.pos}, scale=1.5] at (${f(pt.x)},${f(pt.y)}) {$${text ?? defaultLabelText(spec)}$};`,
+          `\\node[${fitPos(pt.x, pt.y, pt.pos, text ?? spec)}, scale=1.5] at (${f(pt.x)},${f(pt.y)}) {$${text ?? defaultLabelText(spec)}$};`,
         );
         continue;
       }
@@ -4039,7 +4111,7 @@ function compile(content, size) {
               : ""),
         ) || "above";
       lines.push(
-        `\\node[${posStr}, scale=1.5] at (${f(pt.x)},${f(pt.y)}) {$${text ?? defaultLabelText(spec)}$};`,
+        `\\node[${fitPos(pt.x, pt.y, posStr, text ?? spec)}, scale=1.5] at (${f(pt.x)},${f(pt.y)}) {$${text ?? defaultLabelText(spec)}$};`,
       );
     }
   }
@@ -4402,14 +4474,15 @@ function compile(content, size) {
       if (!next) continue;
       const na = pts[i],
         nb = pts[(i + 1) % n];
-      const hasExplicit = drawCmds.some(
-        (d) =>
-          (d.drawType === "segment" ||
-            d.drawType === "line" ||
-            d.drawType === "ray") &&
-          ((d.pts[0] === na && d.pts[1] === nb) ||
-            (d.pts[0] === nb && d.pts[1] === na)),
-      );
+      const hasExplicit =
+        drawCmds.some(
+          (d) =>
+            (d.drawType === "segment" ||
+              d.drawType === "line" ||
+              d.drawType === "ray") &&
+            ((d.pts[0] === na && d.pts[1] === nb) ||
+              (d.pts[0] === nb && d.pts[1] === na)),
+        ) || isPolygonSide(na, nb);
       const isArcEdge =
         !hasExplicit &&
         curr.originX !== undefined &&
