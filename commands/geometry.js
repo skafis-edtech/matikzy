@@ -1097,6 +1097,8 @@ const CIRCLE_STYLES = ["solid", "dotted", "dashed", "thick", "none"];
 const COLORS = ["blue", "green", "red", "gray"];
 const PYRAMID_CENTER = "O"; // implicit base-center point of every pyramid
 const PRISM_TOP_CENTER = "O1"; // implicit top-center point of every prism
+const AUTO_LABEL_SHAPES = ["cube", "cuboid", "pyramid", "prism"]; // accept "-- label"
+const AUTO_LABEL_MARK = "__autolabel__";
 
 // Triangular base of "pyramid tri" / "prism tri": A, B, C positions for the given
 // >>rot count (0, 1, 2+). B is the hidden back vertex in rotation 1; BC is the
@@ -1183,6 +1185,12 @@ function allCircles(circleCmds, inscribedCircleCmds, circumscribedCircleCmds, cy
 function parseContent(content) {
   const lines = content
     .trim()
+    // "cube ... -- label" (also cuboid, pyramid, prism) labels every vertex; turn it into a
+    // marker word first so the keyword split below doesn't treat "label" as a new command.
+    .replace(
+      new RegExp(`\\b(${AUTO_LABEL_SHAPES.join("|")})\\b([^\\n]*?)\\s--\\s+label\\b`, "g"),
+      `$1$2 ${AUTO_LABEL_MARK}`,
+    )
     // Start a new command at each keyword, except right after "label"
     // (so "label arc O-OX AB ..." stays one command).
     .split(
@@ -1190,6 +1198,12 @@ function parseContent(content) {
     )
     .map((s) => s.trim())
     .filter((s) => s.length > 0);
+  const autoLabelLines = new Set();
+  for (let k = 0; k < lines.length; k++) {
+    if (!lines[k].includes(AUTO_LABEL_MARK)) continue;
+    lines[k] = lines[k].replace(new RegExp(`\\s*${AUTO_LABEL_MARK}`, "g"), "");
+    autoLabelLines.add(lines[k]);
+  }
   const hasTriangle = (lines[0] || "").split(/\s+/)[0] === "triangle";
   const hasQuad = (lines[0] || "").split(/\s+/)[0] === "quadrilateral";
   const hasParallels = (lines[0] || "").split(/\s+/)[0] === "parallels";
@@ -1403,6 +1417,7 @@ function parseContent(content) {
   for (const line of commandLines) {
     let words = line.split(/\s+/);
     let color = null;
+    const solidLens = [cubeCmds, cuboidCmds, pyramidCmds, prismCmds].map((a) => a.length);
     const styleSep = words[0] === "label" ? -1 : words.indexOf("--");
     if (styleSep !== -1) {
       const ci = words.findIndex((w, k) => k > styleSep && COLORS.includes(w));
@@ -2086,12 +2101,23 @@ function parseContent(content) {
     } else {
       extraErrors.push(`Unknown command: "${line}"`);
     }
+    if (autoLabelLines.has(line)) {
+      const solids = [cubeCmds, cuboidCmds, pyramidCmds, prismCmds].flatMap((a, k) => a.slice(solidLens[k]));
+      for (const c of solids)
+        for (const spec of [...c.pts, ...(c.internalD ? [c.internalD] : [])])
+          vertexLabelCmds.push({ spec, text: null, labelPos: null, auto: true });
+    }
     if (color) {
       const created = colorTargets.flatMap((a, k) => a.slice(targetLens[k]));
       if (created.length) created.forEach((c) => (c.color = color));
       else if (!extraErrors.length) extraErrors.push(`"${line}": color is not supported for this command`);
     }
   }
+
+  // An explicit "label A ..." replaces the automatic "-- label" one for that vertex.
+  const explicitLabels = new Set(vertexLabelCmds.filter((c) => !c.auto).map((c) => c.spec));
+  for (let k = vertexLabelCmds.length - 1; k >= 0; k--)
+    if (vertexLabelCmds[k].auto && explicitLabels.has(vertexLabelCmds[k].spec)) vertexLabelCmds.splice(k, 1);
 
   return {
     ...triangleResult,

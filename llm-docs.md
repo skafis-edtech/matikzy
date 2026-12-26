@@ -248,6 +248,7 @@ pyramid quad 4 4 new SABCD           ← quadrilateral base, base=4, height=4 (d
 pyramid quad right 2 3 new           ← right pyramid (apex above back-left vertex)
 pyramid tri 3 4 new >>rot            ← triangular base (>>rot for discrete rotation only, default name: SABC)
 ```
+- `-- label` at the end of a `cube`, `cuboid`, `pyramid` or `prism` line labels all its vertices, e.g. `cube new -- label` = `label A label B … label D1`. An explicit `label A …` replaces that vertex's automatic label.
 - Every pyramid also defines the base center `O` (centroid of the base, foot of the height for regular pyramids) — use it directly, e.g. `line segment SO -- dashed`.
 - `prism tri [L H] [new ABCA1B1C1] [>>rot [>>rot]]` — triangular prism: the `pyramid tri` base ABC copied up to A1B1C1 (same sizes, defaults and rotations; default name `ABCA1B1C1`). Also defines base center `O` and top center `O1`, e.g. `line segment OO1 -- dashed`.
 - `pyramid quad`: 5 names required — apex S then base ABCD clockwise (A=front-left, B=back-left, C=back-right, D=front-right). B is the hidden vertex (dashed edges). Default name `SABCD` when omitted.

@@ -375,6 +375,8 @@ cuboid 3x4x5 new
 
 3x4x5: length x width x height: AD x AB x AA1
 
+"-- label" for cube, cuboid, pyramid or prism.
+
 ```
 geometry:
 pyramid quad 4 4 new SABCD
