@@ -259,7 +259,7 @@ sphere inscribe ABCDA1B1C1D1 [new O-OXY]  ← sphere inscribed in that cube: O =
 sphere circumscribe ABCDA1B1C1D1 [new O-OXY]  ← sphere around that cube: O = cube center, radius |OC1|, X and Y both at 0° (right end of equator)
 ```
 - Cone: S=apex, O=base center, X=base rim point
-- Cylinder: O/OX = bottom center/rim, O1/O1X1 = top center/rim
+- Cylinder: O/OX = bottom center/rim, O1/O1X1 = top center/rim; both circles O-OX and O1-O1X1 work with `point`, `line tangent`, `arc`, `label arc` (e.g. `point O1-O1X1 40 new Z1`)
 - Sphere: draws circle O-OX (outline) and circle O-OY (equator ellipse, back half dashed). X and Y are separate points at the same spot (right edge); use `point O-OY <angle> new P` for points on the equator, `point O-OX <angle> new P` for points on the outline
 
 ---
@@ -283,6 +283,7 @@ quadrilateral square new ABCD
 point AB 1:2 new K
 quadrilateral ABKL               ← quad from 4 existing points
 triangle ACK                     ← triangle from existing points
+triangle ACK -- dashed           ← styles: solid, dotted, dashed, thick, none (+ optional color: blue, green, red, gray)
 circle D-DN                      ← circle from existing points
 ```
 

@@ -1138,11 +1138,15 @@ function parseQuadCircumscribe(words) {
   return res;
 }
 
-function allCircles(circleCmds, inscribedCircleCmds, circumscribedCircleCmds) {
+function allCircles(circleCmds, inscribedCircleCmds, circumscribedCircleCmds, cylinderCmds = []) {
   return [
     ...circleCmds,
     ...[...inscribedCircleCmds, ...circumscribedCircleCmds].map((c) => ({
       name: c.circleName, center: c.center, northPt: c.northPt, hScale: 1, fromExisting: true, fitted: true,
+    })),
+    // Cylinder top ellipse (O1-O1X1): known for points/tangents/arcs, drawn by the cylinder itself.
+    ...cylinderCmds.map((c) => ({
+      name: c.topCircleName, center: c.topCenter, northPt: c.topRim, hScale: 0.5, fromExisting: true, fitted: true,
     })),
   ];
 }
@@ -1353,7 +1357,12 @@ function parseContent(content) {
     ...circleNewNames,
   ]);
 
-  const colorTargets = [drawCmds, arcDrawCmds, circleCmds, inscribedCircleCmds, circumscribedCircleCmds, areaFillCmds];
+  const colorTargets = [drawCmds, arcDrawCmds, circleCmds, inscribedCircleCmds, circumscribedCircleCmds, areaFillCmds, secondaryPolyFigureCmds];
+  // "triangle ABC -- dashed" / "quadrilateral ABCD -- dotted" (figures from existing points)
+  const polyStyle = (words) => {
+    const k = words.indexOf("--");
+    return k === -1 ? null : (words[k + 1] ?? "");
+  };
   for (const line of commandLines) {
     let words = line.split(/\s+/);
     let color = null;
@@ -1751,6 +1760,7 @@ function parseContent(content) {
       secondaryPolyFigureCmds.push({
         type: "triangle",
         pts: splitPointNames(words[1]),
+        style: polyStyle(words),
       });
     } else if (words[0] === "quadrilateral" && words.includes("circumscribe")) {
       const { errors: qErrors, ...cmd } = parseQuadCircumscribe(words);
@@ -1767,6 +1777,7 @@ function parseContent(content) {
       secondaryPolyFigureCmds.push({
         type: "quadrilateral",
         pts: splitPointNames(words[1]),
+        style: polyStyle(words),
       });
     } else if (words[0] === "arc") {
       const circleName = words[1] ?? "";
@@ -2249,15 +2260,17 @@ function syntaxCheck(content) {
       ).map((v) => v.label)
     : hasParallels
       ? (parallelsResult.ptNames ?? ["A", "B", "A1", "B1"])
-      : (
-          parseLabels(labelStr) ?? [
-            { label: "A" },
-            { label: "B" },
-            { label: "C" },
-          ]
-        ).map((v) => v.label);
+      : hasTriangle
+        ? (
+            parseLabels(labelStr) ?? [
+              { label: "A" },
+              { label: "B" },
+              { label: "C" },
+            ]
+          ).map((v) => v.label)
+        : []; // cone, cylinder, cube, circle, ...: no implicit A, B, C
 
-  const circles = allCircles(circleCmds, inscribedCircleCmds, circumscribedCircleCmds);
+  const circles = allCircles(circleCmds, inscribedCircleCmds, circumscribedCircleCmds, cylinderCmds);
   for (const c of [...circleCmds, ...inscribedCircleCmds, ...circumscribedCircleCmds]) {
     if (c.style != null && !CIRCLE_STYLES.includes(c.style))
       errors.push(`"circle": unknown style "${c.style}" — use solid, dotted, dashed, thick, or none, optionally with a color (${COLORS.join(", ")})`);
@@ -2497,7 +2510,9 @@ function syntaxCheck(content) {
     }
   }
 
-  for (const { type, pts } of secondaryPolyFigureCmds) {
+  for (const { type, pts, style } of secondaryPolyFigureCmds) {
+    if (style != null && !CIRCLE_STYLES.includes(style))
+      errors.push(`"${type} ${pts.join("")}": unknown style "${style}" — use solid, dotted, dashed, thick, or none, optionally with a color (${COLORS.join(", ")})`);
     for (const p of pts) {
       if (!allKnownNames.has(p))
         errors.push(`"${type} ${pts.join("")}": unknown point "${p}"`);
@@ -2630,7 +2645,7 @@ function compile(content, size) {
     hasParallels,
     parallelsResult,
   } = parseContent(content);
-  const circles = allCircles(circleCmds, inscribedCircleCmds, circumscribedCircleCmds);
+  const circles = allCircles(circleCmds, inscribedCircleCmds, circumscribedCircleCmds, cylinderCmds);
 
   // Labels map directly by position order. No mark = use DEFAULT_SPECIAL_POS.
   const labels = hasTriangle
@@ -3729,14 +3744,21 @@ function compile(content, size) {
   // Secondary triangle/quadrilateral outlines from existing points.
   if (secondaryPolyFigureCmds.length > 0) {
     lines.push("");
-    for (const { pts } of secondaryPolyFigureCmds) {
+    for (const { pts, style: polyStyle, color: polyColor } of secondaryPolyFigureCmds) {
       const n = pts.length;
       for (let i = 0; i < n; i++) {
         const p1 = lookupPt(pts[i]),
           p2 = lookupPt(pts[(i + 1) % n]);
         if (!p1 || !p2) continue;
+        // A styled "line segment" on this side overrides the figure's own style.
+        const sideCmd = consumeSideStyle(pts[i], pts[(i + 1) % n]);
+        const style = sideCmd?.lineStyle ?? polyStyle;
+        if (style === "none") continue;
+        const sa =
+          (style === "dashed" ? ",dashed" : style === "dotted" ? ",dotted" : style === "thick" ? ",line width=3pt" : "") +
+          colorOpt(sideCmd ? sideCmd.color : polyColor);
         lines.push(
-          `\\draw[line width=1.5pt] (${f(p1.x)},${f(p1.y)}) -- (${f(p2.x)},${f(p2.y)});`,
+          `\\draw[line width=1.5pt${sa}] (${f(p1.x)},${f(p1.y)}) -- (${f(p2.x)},${f(p2.y)});`,
         );
       }
     }

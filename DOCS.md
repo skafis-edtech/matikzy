@@ -250,8 +250,13 @@ Line style:
 
 ```
 geometry:
-circle new O-OX -- dashed  % solid (default) | dotted | dashed | thick | none
-circle new O-OX -- dashed red  % blue | green | red | gray
+circle new O-OX -- dashed red  % solid (default) | dotted | dashed | thick | none 
++ blue | green | red | gray
+```
+
+```
+geometry:
+triangle new ABC
 circle circumscribe ABC new O-OX -- dotted
 ```
 
