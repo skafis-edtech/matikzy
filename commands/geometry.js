@@ -3309,8 +3309,8 @@ function compile(content, size) {
     if (fromExisting) continue;
     const R = sphR ?? circleR;
     newPtsMap[center] = { x: 0, y: 0, pos: "below" };
-    newPtsMap[xName] = { x: R, y: 0, originX: 0, originY: 0, pos: "above right" };
-    newPtsMap[yName] = { x: R, y: 0, originX: 0, originY: 0, pos: "below right" };
+    newPtsMap[xName] = { x: R, y: 0, originX: 0, originY: 0, hScale: 1, pos: "above right" };
+    newPtsMap[yName] = { x: R, y: 0, originX: 0, originY: 0, hScale: SPHERE_EQUATOR_SCALE, pos: "below right" };
     newPtsMap[internalL] = { x: -R, y: 0, originX: 0, originY: 0 };
     newPtsMap[internalR] = { x: R, y: 0, originX: 0, originY: 0 };
   }
@@ -3414,7 +3414,7 @@ function compile(content, size) {
         if (fit === "circumscribe") {
           // Through all 8 vertices: radius |OC1|, X at 0° (Y gets created there too).
           const R = Math.hypot(C1.x - O.x, C1.y - O.y);
-          newPtsMap[xName] = { x: O.x + R, y: O.y, originX: O.x, originY: O.y, pos: "below right" };
+          newPtsMap[xName] = { x: O.x + R, y: O.y, originX: O.x, originY: O.y, hScale: 1, pos: "below right" };
         } else {
           newPtsMap[xName] = { x: (D.x + C1.x) / 2, y: (D.y + C1.y) / 2, pos: "above right" };
         }
@@ -3429,7 +3429,7 @@ function compile(content, size) {
       // Y: keep an existing point; otherwise create it at the right end.
       if (createdSphereY.has(yName) || !lookupPt(yName)) {
         createdSphereY.add(yName);
-        newPtsMap[yName] = { x: cp.x + R, y: cp.y, ...o, pos: "below right" };
+        newPtsMap[yName] = { x: cp.x + R, y: cp.y, ...o, hScale: SPHERE_EQUATOR_SCALE, pos: "below right" };
       }
     }
   };
@@ -3482,6 +3482,7 @@ function compile(content, size) {
         y: center.y + R * hScale * Math.sin(rad),
         originX: center.x,
         originY: center.y,
+        hScale,
       };
     }
   };
@@ -3701,13 +3702,36 @@ function compile(content, size) {
     return dirs;
   };
 
+  // Vertical squash (hScale) of the circle/ellipse a point lies on: cone, cylinder and
+  // sphere-equator bases are ellipses (hScale 0.5 / equator scale), plain circles are 1.
+  const originHScale = (pt) => {
+    if (pt.hScale != null) return pt.hScale; // set where the point is created on a known curve
+    for (const c of circles) {
+      const h = c.hScale ?? 1;
+      if (h === 1) continue;
+      const cp = lookupPt(c.center);
+      if (!cp || Math.abs(cp.x - pt.originX) > 1e-6 || Math.abs(cp.y - pt.originY) > 1e-6) continue;
+      const R = getCircleR(c);
+      const dx = (pt.x - cp.x) / R, dy = (pt.y - cp.y) / (R * h);
+      if (Math.abs(dx * dx + dy * dy - 1) < 1e-3) return h;
+    }
+    return 1;
+  };
+
+  // Arc from curr to next around their common origin. Angles are parametric
+  // (x = cx + R cos t, y = cy + Ry sin t), matching TikZ's elliptical "arc".
   const arcAngles = (curr, next, dir) => {
     const cx = curr.originX,
       cy = curr.originY;
-    const R = Math.hypot(curr.x - cx, curr.y - cy);
-    let angA = (Math.atan2(curr.y - cy, curr.x - cx) * 180) / Math.PI;
-    let angB = (Math.atan2(next.y - cy, next.x - cx) * 180) / Math.PI;
-    if (dir === "ccw") {
+    const h = originHScale(curr);
+    const R = Math.hypot(curr.x - cx, (curr.y - cy) / h);
+    const Ry = R * h;
+    let angA = (Math.atan2((curr.y - cy) / h, curr.x - cx) * 180) / Math.PI;
+    let angB = (Math.atan2((next.y - cy) / h, next.x - cx) * 180) / Math.PI;
+    if (curr === next) {
+      // Same point twice ("area XX"): the whole circle/ellipse.
+      angB = angA + 360;
+    } else if (dir === "ccw") {
       while (angB <= angA) angB += 360;
     } else if (dir === "cw") {
       while (angB >= angA) angB -= 360;
@@ -3715,7 +3739,7 @@ function compile(content, size) {
       while (angB < angA) angB += 360;
       if (angB - angA > 180) angB -= 360;
     }
-    return { angA, angB, cx, cy, R };
+    return { angA, angB, cx, cy, R, Ry };
   };
 
   // True when na-nb is a side of a drawn triangle/quadrilateral (main or from existing points),
@@ -3732,7 +3756,14 @@ function compile(content, size) {
       }),
     );
 
-  const buildAreaPath = (pts) => {
+  // "area XX" / "area XYY": repeated neighbours are one point (a lone point = whole circle).
+  const dedupeAreaPts = (pts) => {
+    const out = pts.filter((p, k) => p !== pts[(k + 1) % pts.length]);
+    return out.length ? out : pts.slice(0, 1);
+  };
+
+  const buildAreaPath = (rawPts) => {
+    const pts = dedupeAreaPts(rawPts);
     const first = lookupPt(pts[0]);
     if (!first) return null;
     const n = pts.length;
@@ -3760,8 +3791,11 @@ function compile(content, size) {
         Math.abs(curr.originX - next.originX) < 1e-6 &&
         Math.abs(curr.originY - next.originY) < 1e-6;
       if (isArcEdge) {
-        const { angA, angB, R } = arcAngles(curr, next, dirs[i]);
-        path += ` arc (${f(angA)}:${f(angB)}:${f(R)})`;
+        const { angA, angB, R, Ry } = arcAngles(curr, next, dirs[i]);
+        path +=
+          Math.abs(Ry - R) < 1e-9
+            ? ` arc (${f(angA)}:${f(angB)}:${f(R)})`
+            : ` arc (${f(angA)}:${f(angB)}:${f(R)} and ${f(Ry)})`;
       } else if (i === n - 1) {
         path += ` -- cycle`;
       } else {
@@ -4615,8 +4649,9 @@ function compile(content, size) {
   }
 
   // Area labels: rendered last so they sit on top of fills and strokes.
-  for (const { pts, label } of areaFillCmds) {
+  for (const { pts: rawAreaPts, label } of areaFillCmds) {
     if (!label) continue;
+    const pts = dedupeAreaPts(rawAreaPts);
     const n = pts.length;
     const dirs = resolveAreaArcDirs(pts);
     // Build a sampled polygon: arcs are subdivided so the centroid formula accounts for the curved boundary.
@@ -4651,12 +4686,13 @@ function compile(content, size) {
           cx: ocx,
           cy: ocy,
           R,
+          Ry,
         } = arcAngles(curr, next, dirs[i]);
         const angAR = (angA * Math.PI) / 180,
           angBR = (angB * Math.PI) / 180;
         for (let s = 1; s <= 7; s++) {
           const ang = angAR + (s / 8) * (angBR - angAR);
-          poly.push({ x: ocx + R * Math.cos(ang), y: ocy + R * Math.sin(ang) });
+          poly.push({ x: ocx + R * Math.cos(ang), y: ocy + Ry * Math.sin(ang) });
         }
       }
     }
