@@ -394,6 +394,16 @@ first number - basis, second number - height. If omitted, default 7 6. >>rot is 
 
 Note: possible only 3 types of pyramids - regaular triangular, regular quad, right quad (base still square).
 
+Every pyramid also defines the base center O (no "new" needed) — the foot of the height for regular pyramids. A pyramid named with O itself (e.g. "new OABC") or a later "new O" takes precedence.
+
+```
+geometry:
+pyramid tri new SABC
+line segment SO -- dashed
+mark O
+label O O
+```
+
 TODO: any type of base, any height point on the base.
 
 ```

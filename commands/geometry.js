@@ -1095,6 +1095,7 @@ function parseParallels(content) {
 const CIRCLE_STYLES = ["solid", "dotted", "dashed", "thick", "none"];
 // Colors usable after "--" (e.g. "-- dashed red", "-- blue", "-- solid light green").
 const COLORS = ["blue", "green", "red", "gray"];
+const PYRAMID_CENTER = "O"; // implicit base-center point of every pyramid
 const colorOpt = (color) => (color ? `,${color}` : "");
 // TikZ options for a circle's "-- style" (null when hidden).
 function circleDrawOpts(style, color) {
@@ -1310,6 +1311,7 @@ function parseContent(content) {
         const nw = ws[ni + 1] ?? "";
         splitPointNames((nw === "" || nw.startsWith(">>")) ? "SABC" : nw).forEach((n) => circleNewNames.add(n));
       }
+      circleNewNames.add(PYRAMID_CENTER);
     } else if (ws[0] === "cone") {
       const ni = ws.indexOf("new");
       if (ni !== -1) {
@@ -2317,6 +2319,7 @@ function syntaxCheck(content) {
     ...cubeCmds.flatMap((c) => c.pts),
     ...cuboidCmds.flatMap((c) => c.pts),
     ...pyramidCmds.flatMap((c) => [...c.pts, ...(c.internalD ? [c.internalD] : [])]),
+    ...(pyramidCmds.length > 0 ? [PYRAMID_CENTER] : []),
     ...coneCmds.flatMap((c) => [c.apexName, c.centerName, c.rimName, c.internalT1, c.internalT2]),
     ...cylinderCmds.flatMap((c) => [c.bottomCenter, c.bottomRim, c.topCenter, c.topRim, c.internalBL, c.internalTL]),
     ...sphereCmds.flatMap((c) =>
@@ -2988,12 +2991,12 @@ function compile(content, size) {
           newPtsMap[pA] = { x: 0,             y: 0,            pos: "below left"  };
           newPtsMap[pB] = { x: rotW * 11/18,  y: L * 2.609/7,  pos: "left"        };
           newPtsMap[pC] = { x: rotW,          y: 0,            pos: "below right" };
-          newPtsMap[pS] = { x: rotW / 2,      y: H,            pos: "above"       };
+          newPtsMap[pS] = { x: rotW * 29/54,  y: H,            pos: "above"       }; // above base centroid
         } else if (rotCount >= 2) {
           newPtsMap[pA] = { x: L * 4/7,  y: -L / 14,  pos: "below"  };
           newPtsMap[pB] = { x: 0,        y: bY,        pos: "left"   };
           newPtsMap[pC] = { x: L * 6/7,  y: bY,        pos: "right"  };
-          newPtsMap[pS] = { x: L * 3/7,  y: H,         pos: "above"  };
+          newPtsMap[pS] = { x: L * 10/21, y: H,         pos: "above"  }; // above base centroid
         } else {
           const aX = L * 2 / 7;
           newPtsMap[pA] = { x: aX, y: 0,   pos: "below"  };
@@ -3014,6 +3017,17 @@ function compile(content, size) {
         newPtsMap[pS]        = isRight
           ? { x: dX,              y: dY + H,     pos: "above left" }
           : { x: (L + dX) / 2,   y: dY / 2 + H, pos: "above"      };
+      }
+      // Implicit base center O (centroid of the base; foot of the height for regular pyramids),
+      // unless the pyramid itself uses the name O. Later "new O" commands override it.
+      const base = triBase ? [pA, pB, pC] : [pA, pB, pC, internalD];
+      if (!base.includes(PYRAMID_CENTER) && pS !== PYRAMID_CENTER) {
+        const bp = base.map((n) => newPtsMap[n]);
+        newPtsMap[PYRAMID_CENTER] = {
+          x: bp.reduce((t, p) => t + p.x, 0) / bp.length,
+          y: bp.reduce((t, p) => t + p.y, 0) / bp.length,
+          pos: "below",
+        };
       }
     }
   }

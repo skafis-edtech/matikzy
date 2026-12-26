@@ -248,6 +248,7 @@ pyramid quad 4 4 new SABCD           ← quadrilateral base, base=4, height=4 (d
 pyramid quad right 2 3 new           ← right pyramid (apex above back-left vertex)
 pyramid tri 3 4 new >>rot            ← triangular base (>>rot for discrete rotation only, default name: SABC)
 ```
+- Every pyramid also defines the base center `O` (centroid of the base, foot of the height for regular pyramids) — use it directly, e.g. `line segment SO -- dashed`.
 - `pyramid quad`: 5 names required — apex S then base ABCD clockwise (A=front-left, B=back-left, C=back-right, D=front-right). B is the hidden vertex (dashed edges). Default name `SABCD` when omitted.
 
 ```
