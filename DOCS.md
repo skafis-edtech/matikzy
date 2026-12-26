@@ -407,25 +407,12 @@ label O O
 TODO: any type of base, any height point on the base.
 
 ```
-geometry:
-cone 2 4 new SO-OX // these are defaults: base radius and height
-```
-
-```
-geometry:
+cone 2 4 new SO-OX
 cylinder 2 4 new O-OX-O1-O1X1
+sphere 2 new O-OXY  % O-OX circle and O-OY center elipse
+prism tri
 ```
 
-```
-geometry:
-sphere 2 new O-OXY  % O-OX big circle, O-OY equator
-```
-
-```
-geometry:
-...
-sphere O-OXY
-```
 
 ### Another bases
 
