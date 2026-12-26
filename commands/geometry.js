@@ -1096,6 +1096,34 @@ const CIRCLE_STYLES = ["solid", "dotted", "dashed", "thick", "none"];
 // Colors usable after "--" (e.g. "-- dashed red", "-- blue", "-- solid light green").
 const COLORS = ["blue", "green", "red", "gray"];
 const PYRAMID_CENTER = "O"; // implicit base-center point of every pyramid
+const PRISM_TOP_CENTER = "O1"; // implicit top-center point of every prism
+
+// Triangular base of "pyramid tri" / "prism tri": A, B, C positions for the given
+// >>rot count (0, 1, 2+). B is the hidden back vertex in rotation 1; BC is the
+// hidden back edge otherwise.
+function triBaseLayout(L, rotCount) {
+  const bY = L * 2.25 / 7;
+  if (rotCount === 1) {
+    const rotW = L * 6 / 7;
+    return {
+      A: { x: 0,            y: 0,           pos: "below left"  },
+      B: { x: rotW * 11/18, y: L * 2.609/7, pos: "left"        },
+      C: { x: rotW,         y: 0,           pos: "below right" },
+    };
+  }
+  if (rotCount >= 2) {
+    return {
+      A: { x: L * 4/7, y: -L / 14, pos: "below" },
+      B: { x: 0,       y: bY,      pos: "left"  },
+      C: { x: L * 6/7, y: bY,      pos: "right" },
+    };
+  }
+  return {
+    A: { x: L * 2/7, y: 0,  pos: "below" },
+    B: { x: 0,       y: bY, pos: "left"  },
+    C: { x: L,       y: bY, pos: "right" },
+  };
+}
 const colorOpt = (color) => (color ? `,${color}` : "");
 // TikZ options for a circle's "-- style" (null when hidden).
 function circleDrawOpts(style, color) {
@@ -1158,7 +1186,7 @@ function parseContent(content) {
     // Start a new command at each keyword, except right after "label"
     // (so "label arc O-OX AB ..." stays one command).
     .split(
-      /(?<=\s)(?<!\blabel\s+)(?=(?:triangle|quadrilateral|parallels|label|mark|line|point|circle|area|arc|cube|cuboid|pyramid|cone|cylinder|sphere)\b)/,
+      /(?<=\s)(?<!\blabel\s+)(?=(?:triangle|quadrilateral|parallels|label|mark|line|point|circle|area|arc|cube|cuboid|pyramid|prism|cone|cylinder|sphere)\b)/,
     )
     .map((s) => s.trim())
     .filter((s) => s.length > 0);
@@ -1228,6 +1256,7 @@ function parseContent(content) {
   const cubeCmds = [];
   const cuboidCmds = [];
   const pyramidCmds = [];
+  const prismCmds = [];
   const coneCmds = [];
   const cylinderCmds = [];
   const sphereCmds = [];
@@ -1312,6 +1341,12 @@ function parseContent(content) {
         splitPointNames((nw === "" || nw.startsWith(">>")) ? "SABC" : nw).forEach((n) => circleNewNames.add(n));
       }
       circleNewNames.add(PYRAMID_CENTER);
+    } else if (ws[0] === "prism") {
+      const ni = ws.indexOf("new");
+      const nw = ni === -1 ? "" : (ws[ni + 1] ?? "");
+      splitPointNames((nw === "" || nw.startsWith(">>")) ? "ABCA1B1C1" : nw).forEach((n) => circleNewNames.add(n));
+      circleNewNames.add(PYRAMID_CENTER);
+      circleNewNames.add(PRISM_TOP_CENTER);
     } else if (ws[0] === "cone") {
       const ni = ws.indexOf("new");
       if (ni !== -1) {
@@ -1871,6 +1906,32 @@ function parseContent(content) {
           }
         }
       }
+    } else if (words[0] === "prism") {
+      // prism tri [L H] new ABCA1B1C1 [>>rot [>>rot]]  — triangular pyramid base copied to the top
+      if (words[1] !== "tri") {
+        extraErrors.push(`"prism": base type must be "tri" (e.g. "prism tri new ABCA1B1C1")`);
+      } else {
+        let i = 2;
+        let baseLen = null, height = null;
+        if (/^\d+(?:\.\d+)?$/.test(words[i] ?? "")) {
+          baseLen = parseFloat(words[i++]);
+          if (/^\d+(?:\.\d+)?$/.test(words[i] ?? "")) height = parseFloat(words[i++]);
+        }
+        if (words[i] !== undefined && words[i] !== "new" && !words[i].startsWith(">>")) {
+          extraErrors.push(`"prism tri": expected "new ABCA1B1C1" or nothing after the sizes, got "${words[i]}"`);
+        } else {
+          if (words[i] !== "new") i--; // no "new": default name, transforms (if any) follow directly
+          const nameWord = words[i + 1] ?? "";
+          const hasName = nameWord !== "" && !nameWord.startsWith(">>");
+          const pts = splitPointNames(hasName ? nameWord : "ABCA1B1C1");
+          if (pts.length !== 6) {
+            extraErrors.push(`"prism tri": requires exactly 6 point names — base ABC then top A1B1C1 (e.g. "prism tri new ABCA1B1C1")`);
+          } else {
+            const rotCount = words.slice(i + (hasName ? 2 : 1)).filter((w) => w === ">>rot").length;
+            prismCmds.push({ pts, baseLen, height, rotCount });
+          }
+        }
+      }
     } else if (words[0] === "cone") {
       // cone [R [H]] new SO-OX  — apex S, center O, right rim X; Y (left rim) is anonymous
       let i = 1;
@@ -2057,6 +2118,7 @@ function parseContent(content) {
     cubeCmds,
     cuboidCmds,
     pyramidCmds,
+    prismCmds,
     coneCmds,
     cylinderCmds,
     sphereCmds,
@@ -2100,6 +2162,7 @@ function syntaxCheck(content) {
     cubeCmds,
     cuboidCmds,
     pyramidCmds,
+    prismCmds,
     coneCmds,
     cylinderCmds,
     sphereCmds,
@@ -2121,6 +2184,7 @@ function syntaxCheck(content) {
     firstCmd !== "cube" &&
     firstCmd !== "cuboid" &&
     firstCmd !== "pyramid" &&
+    firstCmd !== "prism" &&
     firstCmd !== "cone" &&
     firstCmd !== "cylinder" &&
     firstCmd !== "sphere"
@@ -2128,7 +2192,7 @@ function syntaxCheck(content) {
     return {
       valid: false,
       errors: [
-        `Unknown shape. Only "triangle", "quadrilateral", "circle", "cube", "cuboid", "pyramid", "cone", "cylinder", and "sphere" are supported.`,
+        `Unknown shape. Only "triangle", "quadrilateral", "circle", "cube", "cuboid", "pyramid", "prism", "cone", "cylinder", and "sphere" are supported.`,
       ],
     };
   }
@@ -2320,6 +2384,8 @@ function syntaxCheck(content) {
     ...cuboidCmds.flatMap((c) => c.pts),
     ...pyramidCmds.flatMap((c) => [...c.pts, ...(c.internalD ? [c.internalD] : [])]),
     ...(pyramidCmds.length > 0 ? [PYRAMID_CENTER] : []),
+    ...prismCmds.flatMap((c) => c.pts),
+    ...(prismCmds.length > 0 ? [PYRAMID_CENTER, PRISM_TOP_CENTER] : []),
     ...coneCmds.flatMap((c) => [c.apexName, c.centerName, c.rimName, c.internalT1, c.internalT2]),
     ...cylinderCmds.flatMap((c) => [c.bottomCenter, c.bottomRim, c.topCenter, c.topRim, c.internalBL, c.internalTL]),
     ...sphereCmds.flatMap((c) =>
@@ -2581,6 +2647,10 @@ function syntaxCheck(content) {
       errors.push(`"pyramid ${triBase ? "tri" : "quad"}": all ${expectedLen} point names must be distinct`);
   }
 
+  for (const { pts } of prismCmds) {
+    if (new Set(pts).size !== 6) errors.push(`"prism tri": all 6 point names must be distinct`);
+  }
+
   for (const { apexName, centerName, rimName } of coneCmds) {
     if (new Set([apexName, centerName, rimName]).size !== 3)
       errors.push(`"cone": apex, center, and rim point names must all be distinct`);
@@ -2638,6 +2708,7 @@ function compile(content, size) {
     cubeCmds,
     cuboidCmds,
     pyramidCmds,
+    prismCmds,
     coneCmds,
     cylinderCmds,
     sphereCmds,
@@ -2985,25 +3056,11 @@ function compile(content, size) {
       if (triBase) {
         const L = baseLen != null ? baseLen * sizeScale : cubeScale * 1.75;
         const H = height  != null ? height  * sizeScale : cubeScale * 1.5;
-        const bY = L * 2.25 / 7;
-        if (rotCount === 1) {
-          const rotW = L * 6 / 7;
-          newPtsMap[pA] = { x: 0,             y: 0,            pos: "below left"  };
-          newPtsMap[pB] = { x: rotW * 11/18,  y: L * 2.609/7,  pos: "left"        };
-          newPtsMap[pC] = { x: rotW,          y: 0,            pos: "below right" };
-          newPtsMap[pS] = { x: rotW * 29/54,  y: H,            pos: "above"       }; // above base centroid
-        } else if (rotCount >= 2) {
-          newPtsMap[pA] = { x: L * 4/7,  y: -L / 14,  pos: "below"  };
-          newPtsMap[pB] = { x: 0,        y: bY,        pos: "left"   };
-          newPtsMap[pC] = { x: L * 6/7,  y: bY,        pos: "right"  };
-          newPtsMap[pS] = { x: L * 10/21, y: H,         pos: "above"  }; // above base centroid
-        } else {
-          const aX = L * 2 / 7;
-          newPtsMap[pA] = { x: aX, y: 0,   pos: "below"  };
-          newPtsMap[pB] = { x: 0,  y: bY,  pos: "left"   };
-          newPtsMap[pC] = { x: L,  y: bY,  pos: "right"  };
-          newPtsMap[pS] = { x: (aX + L) / 3, y: H, pos: "above" };
-        }
+        const { A, B, C } = triBaseLayout(L, rotCount);
+        newPtsMap[pA] = A;
+        newPtsMap[pB] = B;
+        newPtsMap[pC] = C;
+        newPtsMap[pS] = { x: (A.x + B.x + C.x) / 3, y: H, pos: "above" }; // above base centroid
       } else {
         const L = baseLen != null ? baseLen * sizeScale : cubeScale;
         const H = height  != null ? height  * sizeScale : cubeScale;
@@ -3064,6 +3121,42 @@ function compile(content, size) {
       seg(pA, pS);        seg(pD, pS);        seg(pC, pS);        // solid laterals A,D,C
       seg(pA, pD);        seg(pD, pC);                            // solid front and right base
       seg(pB, pS, true);  seg(pA, pB, true);  seg(pB, pC, true); // dashed: B lateral + B base edges
+    }
+  }
+
+  // Triangular prism: pyramid-tri base ABC copied up by H to A1B1C1; implicit centers
+  // O (base centroid) and O1 (top centroid) unless the prism itself uses those names.
+  for (const { pts, baseLen, height, rotCount } of prismCmds) {
+    const cubeScale = { small: 2.46, medium: 4, large: 6.15 }[size];
+    const sizeScale = cubeScale / 4;
+    const L = baseLen != null ? baseLen * sizeScale : cubeScale * 1.75;
+    const H = height != null ? height * sizeScale : cubeScale * 1.5;
+    const [pA, pB, pC, pA1, pB1, pC1] = pts;
+    const base = triBaseLayout(L, rotCount);
+    const topPos = rotCount === 1
+      ? { A: "above left", B: "above", C: "above right" }
+      : { A: "below right", B: "above left", C: "above right" };
+    newPtsMap[pA] = base.A;
+    newPtsMap[pB] = base.B;
+    newPtsMap[pC] = base.C;
+    newPtsMap[pA1] = { x: base.A.x, y: base.A.y + H, pos: topPos.A };
+    newPtsMap[pB1] = { x: base.B.x, y: base.B.y + H, pos: topPos.B };
+    newPtsMap[pC1] = { x: base.C.x, y: base.C.y + H, pos: topPos.C };
+    const cx = (base.A.x + base.B.x + base.C.x) / 3;
+    const cy = (base.A.y + base.B.y + base.C.y) / 3;
+    if (!pts.includes(PYRAMID_CENTER)) newPtsMap[PYRAMID_CENTER] = { x: cx, y: cy, pos: "below" };
+    if (!pts.includes(PRISM_TOP_CENTER)) newPtsMap[PRISM_TOP_CENTER] = { x: cx, y: cy + H, pos: "above" };
+
+    const seg = (a, b, dashed = false) =>
+      drawCmds.push({ drawType: "segment", pts: [a, b], lineStyle: dashed ? "dashed" : null });
+    seg(pA1, pB1); seg(pB1, pC1); seg(pC1, pA1); // top face: always visible
+    seg(pA, pA1);  seg(pC, pC1);  seg(pC, pA);
+    if (rotCount === 1) {
+      // B is the back vertex: its base edges and vertical edge are hidden
+      seg(pA, pB, true); seg(pB, pC, true); seg(pB, pB1, true);
+    } else {
+      // BC is the hidden back edge of the base
+      seg(pA, pB); seg(pB, pB1); seg(pB, pC, true);
     }
   }
 

@@ -410,7 +410,7 @@ TODO: any type of base, any height point on the base.
 cone 2 4 new SO-OX
 cylinder 2 4 new O-OX-O1-O1X1
 sphere 2 new O-OXY  % O-OX circle and O-OY center elipse
-prism tri
+prism tri 7 6 new ABCA1B1C1
 ```
 
 
