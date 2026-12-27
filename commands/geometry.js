@@ -618,6 +618,44 @@ function avoidLinesPos(x, y, defaultPos, text, segs) {
   return defaultPos;
 }
 
+// "line segment XY -- none" hides that stretch of any straight stroke lying on it
+// (a whole side of a base figure, or just part of it). Works on the emitted
+// "\draw[...] (x1,y1) -- (x2,y2);" lines, so it covers every figure type.
+function hideSegments(lines, hidden) {
+  if (hidden.length === 0) return lines;
+  const re = /^\\draw\[([^\]]*)\] \((-?[\d.]+),(-?[\d.]+)\) -- \((-?[\d.]+),(-?[\d.]+)\);$/;
+  const fmt = (v) => String(parseFloat(v.toFixed(3)));
+  const out = [];
+  for (const line of lines) {
+    const m = re.exec(line);
+    if (!m) { out.push(line); continue; }
+    const [ax, ay, bx, by] = m.slice(2, 6).map(Number);
+    const dx = bx - ax, dy = by - ay;
+    const len = Math.hypot(dx, dy);
+    if (len < 1e-9) { out.push(line); continue; }
+    const ux = dx / len, uy = dy / len;
+    const tol = 2e-3;
+    // Parameter interval [0, len] minus each collinear hidden interval.
+    let keep = [[0, len]];
+    for (const [p, q] of hidden) {
+      const off = (pt) => Math.abs((pt.x - ax) * uy - (pt.y - ay) * ux); // distance from stroke's line
+      if (off(p) > tol || off(q) > tol) continue;
+      let t1 = (p.x - ax) * ux + (p.y - ay) * uy;
+      let t2 = (q.x - ax) * ux + (q.y - ay) * uy;
+      if (t1 > t2) [t1, t2] = [t2, t1];
+      keep = keep.flatMap(([s0, s1]) =>
+        [[s0, Math.min(s1, t1)], [Math.max(s0, t2), s1]].filter(([u, v]) => v - u > tol),
+      );
+    }
+    if (keep.length === 1 && keep[0][0] === 0 && keep[0][1] === len) { out.push(line); continue; }
+    for (const [s0, s1] of keep)
+      out.push(
+        `\\draw[${m[1]}] (${fmt(ax + s0 * ux)},${fmt(ay + s0 * uy)}) -- (${fmt(ax + s1 * ux)},${fmt(ay + s1 * uy)});`,
+      );
+  }
+  return out;
+}
+
 function dirToAnchor(dx, dy) {
   const ax = Math.abs(dx),
     ay = Math.abs(dy);
@@ -4003,8 +4041,9 @@ function compile(content, size) {
           `\\draw[line width=${lineW}${styleAttr}${colorAttr}] (${f(p1.x)},${f(p1.y)}) -- (${f(p2.x)},${f(p2.y)});`,
         );
       } else if (drawType === "ray") {
-        const ex = p2.x + extAmt * ux,
-          ey = p2.y + extAmt * uy;
+        // Ray continues 1.4·extAmt past p2.
+        const ex = p2.x + 1.4 * extAmt * ux,
+          ey = p2.y + 1.4 * extAmt * uy;
         lines.push(
           `\\draw[line width=${lineW}${styleAttr}${colorAttr}] (${f(p1.x)},${f(p1.y)}) -- (${f(ex)},${f(ey)});`,
         );
@@ -4409,14 +4448,15 @@ function compile(content, size) {
       if (labelEnd) {
         const dx = p2.x - p1.x, dy = p2.y - p1.y;
         const llen = Math.hypot(dx, dy);
+        const sameLine = (a, b) =>
+          (a === sideNames[0] && b === sideNames[1]) || (a === sideNames[1] && b === sideNames[0]);
+        const parallelsPts = hasParallels ? parallelsResult.ptNames : null;
         const isLineDraw =
           llen > 1e-10 &&
-          drawCmds.some(
-            (d) =>
-              d.drawType === "line" &&
-              ((d.pts[0] === sideNames[0] && d.pts[1] === sideNames[1]) ||
-                (d.pts[0] === sideNames[1] && d.pts[1] === sideNames[0])),
-          );
+          (drawCmds.some((d) => d.drawType === "line" && sameLine(d.pts[0], d.pts[1])) ||
+            // the two lines of "parallels" are full lines too
+            (!!parallelsPts &&
+              (sameLine(parallelsPts[0], parallelsPts[1]) || sameLine(parallelsPts[2], parallelsPts[3]))));
         if (isLineDraw) {
           // Clip the infinite line to the bounding box; take the p2-direction end.
           const ux = dx / llen, uy = dy / llen;
@@ -4715,7 +4755,12 @@ function compile(content, size) {
     lines.push(`\\node[scale=1.5] at (${f(cx)},${f(cy)}) {$${label}$};`);
   }
 
-  return `\\begin{document}\n\n\\begin{tikzpicture}\n\n${lines.join("\n")}\n\n\\end{tikzpicture}\n\n\\end{document}`;
+  const hidden = drawCmds
+    .filter((d) => d.drawType === "segment" && d.lineStyle === "none")
+    .map((d) => [lookupPt(d.pts[0]), lookupPt(d.pts[1])])
+    .filter(([p, q]) => p && q);
+  const outLines = hideSegments(lines, hidden);
+  return `\\begin{document}\n\n\\begin{tikzpicture}\n\n${outLines.join("\n")}\n\n\\end{tikzpicture}\n\n\\end{document}`;
 }
 
 function makeCompile(size) {

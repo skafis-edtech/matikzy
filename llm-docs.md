@@ -233,6 +233,7 @@ quadrilateral rectangle new
 line AB -- none          ← AB is invisible; points A and B remain usable
 line CD -- none
 ```
+- `line segment XY -- none` hides exactly the stretch XY of any drawn side or edge it lies on — a whole side (`line segment AB -- none`), part of a side (`point AB 1:1 new M` + `line segment AM -- none`), or an edge of a cube, cuboid, pyramid or prism (`line segment SA -- none`).
 
 ---
 
@@ -274,6 +275,7 @@ parallels 4 3 new AA1BB1 ← width 4, height 3 (defaults)
 ```
 - Draws two infinite parallel lines (AA1 on bottom, BB1 on top) in a parallelogram layout
 - All 4 points are named and usable; sides AA1↔BB1 (left/right) are invisible by default
+- Name the lines with `label AA1 l_1 -- end` / `label BB1 l_2 -- end`: the label goes at the drawn line's end in the direction of the second point (`A1A` = left end). Same for any `line XY`.
 - Suppress a line with `-- none`, style with `-- dashed` etc.
 
 ---

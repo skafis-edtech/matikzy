@@ -421,6 +421,7 @@ prism tri 7 6 new ABCA1B1C1
 ```
 geometry:
 parallels new AA1BB1 // bottom is AA1, top is BB1
+label BB1 l_2 -- end
 ```
 
 ### Naming
