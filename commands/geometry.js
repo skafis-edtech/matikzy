@@ -3528,18 +3528,22 @@ function compile(content, size) {
   placeQuadCircum();
   placeRatioPoints(true);
 
-  // Compute foot-of-perpendicular for "line distance" commands.
-  for (const { fromPt, segPts, newName } of distanceCmds) {
-    const C = lookupPt(fromPt);
-    const L = lookupPt(segPts[0]);
-    const M = lookupPt(segPts[1]);
-    if (!C || !L || !M) continue;
-    const ex = M.x - L.x, ey = M.y - L.y;
-    const len2 = ex * ex + ey * ey;
-    if (len2 < 1e-12) continue;
-    const t = ((C.x - L.x) * ex + (C.y - L.y) * ey) / len2;
-    newPtsMap[newName] = { x: L.x + t * ex, y: L.y + t * ey };
-  }
+  // Compute foot-of-perpendicular for "line distance" commands. Re-run after
+  // intersection points are known, since the point or segment may use one.
+  const placeDistanceFeet = () => {
+    for (const { fromPt, segPts, newName } of distanceCmds) {
+      const C = lookupPt(fromPt);
+      const L = lookupPt(segPts[0]);
+      const M = lookupPt(segPts[1]);
+      if (!C || !L || !M) continue;
+      const ex = M.x - L.x, ey = M.y - L.y;
+      const len2 = ex * ex + ey * ey;
+      if (len2 < 1e-12) continue;
+      const t = ((C.x - L.x) * ex + (C.y - L.y) * ey) / len2;
+      newPtsMap[newName] = { x: L.x + t * ex, y: L.y + t * ey };
+    }
+  };
+  placeDistanceFeet();
 
   // Compute linear points: point on a line at a given distance from a reference point.
   // dist is specified in medium-scale units; multiply by geoScale to match rendered size.
@@ -3628,7 +3632,7 @@ function compile(content, size) {
   placeCirclePoints();
   placeQuadCircum();
   placeRatioPoints(true);
-
+  placeDistanceFeet();
 
   // Bounding box of all content, used to clip full-line draw commands.
   const bbMargin = { small: 0.5, medium: 0.8, large: 1.2 }[size];
