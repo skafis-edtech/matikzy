@@ -375,8 +375,6 @@ cuboid 3x4x5 new
 
 3x4x5: length x width x height: AD x AB x AA1
 
-"-- label" for cube, cuboid, pyramid or prism.
-
 ```
 geometry:
 pyramid quad 4 4 new SABCD
@@ -641,6 +639,22 @@ mark BCA right
 ```
 
 Marks point as point, segment with ticks in the center, angle with arcs or right angle. point has no variation in marking, segment and angle Is indicates number of ticks/arcs. Default is enuerating I, II, III.... For angles can be "right" instead of Is.
+
+### Label and mark shortcuts
+
+```
+geometry:
+triangle new ABC
+lm AB c I,A,BAC \alpha II,AC I
+label C,angle C 3{,}5 -- left
+mark B,BC II
+```
+
+"-- label" for cube, cuboid, pyramid or prism. e.g. "sphere new O-OXY -- label"
+
+lm - label and mark.
+
+possible comma separated lists, label names cannot be I,II,III...
 
 ### Area
 

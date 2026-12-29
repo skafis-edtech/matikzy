@@ -1220,6 +1220,53 @@ function allCircles(circleCmds, inscribedCircleCmds, circumscribedCircleCmds, cy
   ];
 }
 
+// Expand list/combined label-mark commands into single commands. Items are
+// separated by commas (outside {...}); each item keeps its own words:
+//   "label A,AB c,angle C \\alpha -- left" → "label A", "label AB c", "label angle C \\alpha -- left"
+//   "mark A,AB II,BCA right"              → "mark A", "mark AB II", "mark BCA right"
+//   "lm AB c I,A,BAC \\alpha II"           → label + mark per item: I/II/III/right (before "--")
+//                                            go to the mark, everything else to the label.
+// Returns null when the line needs no expansion.
+const MARK_MOD_RE = /^(I+|right)$/;
+function splitTopLevelCommas(str) {
+  const parts = [];
+  let depth = 0, cur = "";
+  for (const ch of str) {
+    if (ch === "{") depth++;
+    else if (ch === "}") depth = Math.max(0, depth - 1);
+    if (ch === "," && depth === 0) { parts.push(cur); cur = ""; }
+    else cur += ch;
+  }
+  parts.push(cur);
+  return parts.map((p) => p.trim());
+}
+function expandListCmd(line) {
+  const m = line.match(/^(label|mark|lm)\s+(.*)$/s);
+  if (!m) return null;
+  const [, kw, body] = m;
+  if (kw === "label" && /^arc\b/.test(body)) return null;
+  const items = splitTopLevelCommas(body);
+  if (kw !== "lm" && items.length === 1) return null;
+  const out = [];
+  for (const item of items) {
+    if (!item) continue;
+    if (kw !== "lm") { out.push(`${kw} ${item}`); continue; }
+    const words = item.split(/\s+/);
+    const specLen = words[0] === "angle" && words.length > 1 ? 2 : 1;
+    const spec = words.slice(0, specLen);
+    let rest = words.slice(specLen);
+    const bigger = rest[0] === "bigger" ? (rest = rest.slice(1), ["bigger"]) : [];
+    const dash = rest.indexOf("--");
+    const pre = dash === -1 ? rest : rest.slice(0, dash);
+    const post = dash === -1 ? [] : rest.slice(dash);
+    const markMods = pre.filter((w) => MARK_MOD_RE.test(w));
+    const labelWords = [...pre.filter((w) => !MARK_MOD_RE.test(w)), ...post];
+    out.push(["label", ...spec, ...bigger, ...labelWords].join(" "));
+    out.push(["mark", ...spec, ...markMods].join(" "));
+  }
+  return out;
+}
+
 function parseContent(content) {
   const lines = content
     .trim()
@@ -1232,10 +1279,15 @@ function parseContent(content) {
     // Start a new command at each keyword, except right after "label"
     // (so "label arc O-OX AB ..." stays one command).
     .split(
-      /(?<=\s)(?<!\blabel\s+)(?=(?:triangle|quadrilateral|parallels|label|mark|line|point|circle|area|arc|cube|cuboid|pyramid|prism|cone|cylinder|sphere)\b)/,
+      /(?<=\s)(?<!\blabel\s+)(?=(?:triangle|quadrilateral|parallels|label|mark|lm|line|point|circle|area|arc|cube|cuboid|pyramid|prism|cone|cylinder|sphere)\b)/,
     )
     .map((s) => s.trim())
     .filter((s) => s.length > 0);
+  // "label A,B,AB,angle C -- left" / "mark A,AB" / "lm AB,C 5" → one command per element.
+  for (let k = lines.length - 1; k >= 0; k--) {
+    const exp = expandListCmd(lines[k]);
+    if (exp) lines.splice(k, 1, ...exp);
+  }
   const autoLabelLines = new Set();
   for (let k = 0; k < lines.length; k++) {
     if (!lines[k].includes(AUTO_LABEL_MARK)) continue;
@@ -1500,6 +1552,11 @@ function parseContent(content) {
         const dashIdx = remainingWords.indexOf("--");
         const textWords =
           dashIdx !== -1 ? remainingWords.slice(0, dashIdx) : remainingWords;
+        if (textWords.some((w) => /^I+$/.test(w))) {
+          extraErrors.push(
+            `"label ${spec}": I, II, III… are reserved for marks (use "mark ${spec} I" or "lm ${spec} I")`,
+          );
+        }
         const posWords =
           dashIdx !== -1 ? remainingWords.slice(dashIdx + 1) : [];
 
@@ -1524,7 +1581,14 @@ function parseContent(content) {
           const labelSide = sideWords.length > 0 ? sideWords[0] : null;
           const labelOrient = orientWord ?? null;
           const labelEnd = positionWord === "end";
-          const labelText = textWords.length > 0 ? textWords.join(" ") : null;
+          let labelText = textWords.length > 0 ? textWords.join(" ") : null;
+          // No text: a triangle side gets the opposite vertex in lowercase (AB → c).
+          if (labelText === null && hasTriangle && vertexNames.length === 3) {
+            const segPts = splitPointNames(spec);
+            if (segPts.length === 2 && segPts.every((p) => vertexNames.includes(p)) && segPts[0] !== segPts[1]) {
+              labelText = vertexNames.find((v) => !segPts.includes(v)).toLowerCase();
+            }
+          }
           if (labelText === null) {
             extraErrors.push(
               `"label ${spec}": a label text is required (e.g. "label AC b")`,

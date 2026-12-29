@@ -412,6 +412,20 @@ mark BCA right           ← right-angle square at B in angle BCA
 
 ---
 
+### Lists and `lm` (label + mark)
+Comma-separated items (points / segments / angles, mixed); each item has its own words, as in a single command:
+```
+label A,AB c,angle C \alpha -- left   ← = label A, label AB c, label angle C \alpha -- left
+mark A,AB II,BCA right                ← = mark A, mark AB II, mark BCA right
+lm A                                  ← = label A + mark A
+lm AB c I,A,BAC \alpha II,AC I        ← per item: I/II/III/right → mark, rest → label
+                                        (= label AB c + mark AB I, label A + mark A, …)
+```
+- `I`, `II`, `III`… are reserved for marks: label text can't be `I`/`II`/`III`.
+- A comma inside label text must be in braces: `3{,}5`.
+
+---
+
 ### Area fill
 ```
 area OAB                 ← fill region OAB (sector if AB is a chord on a circle, else triangle)
