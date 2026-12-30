@@ -1630,11 +1630,7 @@ function parseContent(content) {
           spec = words[i];
           i++;
         }
-        if (
-          vertexNames.includes(spec) ||
-          pointNewNames.has(spec) ||
-          circleNewNames.has(spec)
-        ) {
+        if (allPointNames.has(spec)) {
           markCmds.push({ type: "vertex", spec });
         } else if (isAngleSpec(spec, vertexNames, allPointNames)) {
           let arcs = null,
@@ -3611,6 +3607,8 @@ function compile(content, size) {
 
   // Compute linear points: point on a line at a given distance from a reference point.
   // dist is specified in medium-scale units; multiply by geoScale to match rendered size.
+  // Re-run after tangent/intersection points are known, since the line may use one.
+  const placeLinearPoints = () => {
   for (const { lineSpec, refPt, dist, left, newName } of linearPointCmds) {
     const A = lookupPt(lineSpec[0]);
     const B = lookupPt(lineSpec[1]);
@@ -3627,6 +3625,8 @@ function compile(content, size) {
       y: R.y + sign * scaledDist * uy,
     };
   }
+  };
+  placeLinearPoints();
 
   // Parallel / perpendicular lines: place the second point D on the derived line through C.
   for (const { lineKind, refSegNames, throughPt, newName } of parallelPerpLineCmds) {
@@ -3696,6 +3696,7 @@ function compile(content, size) {
   placeCirclePoints();
   placeQuadCircum();
   placeRatioPoints(true);
+  placeLinearPoints();
   placeDistanceFeet();
 
   // Bounding box of all content, used to clip full-line draw commands.
