@@ -589,6 +589,10 @@ line parallel AB C new D // draws a parallel line CD that goes parallel with AB 
 line perpendicular AB C new D // draws a perpendicular line CD to the AB through AB line point C.
 ```
 
+**line shortcuts**
+
+`line segment AB,BC -- dashed,CD`
+
 ### Arc and circle transform
 
 ```

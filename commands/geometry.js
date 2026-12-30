@@ -1241,6 +1241,14 @@ function splitTopLevelCommas(str) {
   return parts.map((p) => p.trim());
 }
 function expandListCmd(line) {
+  // "line segment AB,BC -- dashed,CD" (also ray, arrow, plain "line AB,CD") → one command per item.
+  const lm = line.match(/^line\s+(?:(segment|ray|arrow)\s+)?(.*)$/s);
+  if (lm) {
+    const head = lm[1] ? `line ${lm[1]}` : "line";
+    if (!lm[1] && !/^[^\s,]+\s*,/.test(lm[2])) return null; // other "line <kind> ..." commands
+    const items = splitTopLevelCommas(lm[2]).filter(Boolean);
+    return items.length > 1 ? items.map((it) => `${head} ${it}`) : null;
+  }
   const m = line.match(/^(label|mark|lm)\s+(.*)$/s);
   if (!m) return null;
   const [, kw, body] = m;

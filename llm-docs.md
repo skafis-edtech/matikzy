@@ -321,6 +321,7 @@ line segment CK -- dotted
 line ray BC -- thick          ← heavier line (2.5 pt vs default 1 pt)
 line AB -- none               ← invisible (suppresses existing quad/triangle side too)
 line AB -- solid              ← explicit solid (default)
+line segment AB,BC -- dashed,CD   ← comma list (also line/ray/arrow); style per item (only BC dashed)
 ```
 
 **Derived lines** (new point D placed on the constructed line):
