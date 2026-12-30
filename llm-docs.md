@@ -126,6 +126,8 @@ point (0.3333;0.5) [] x-line
 
 ## `geometry` — geometric figures
 
+**Order:** commands run strictly top to bottom. A command (including `label`/`mark`) can only use points created on its own line or above; otherwise → error "point X is used before it is defined".
+
 ### Prefix (size)
 ```
 geometry:
@@ -340,6 +342,8 @@ line median KLM K new G                       ← median from vertex K
 line altitude KLM K new G                     ← altitude from vertex K
 line midsegment KLM KL LM new G H            ← midsegment between midpoints of KL and LM
 ```
+- The triangle can be any 3 known points (basis, solid vertices like a pyramid's ABC, new points), e.g. `pyramid tri new SABC` + `line altitude ABC A new D`.
+- An explicit `line segment` on the same endpoints overrides the style, e.g. `line segment AD -- dashed`.
 
 ---
 

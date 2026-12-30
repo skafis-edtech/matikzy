@@ -1402,7 +1402,11 @@ function parseContent(content) {
   const lineNewNames = new Set();
   const pointNewNames = new Set();
   const circleNewNames = new Set();
-  for (const chunk of commandLines) {
+  // Line index where each new name is first defined (commands run in written order).
+  const nameDefIdx = new Map();
+  const knownSoFar = () => [...lineNewNames, ...pointNewNames, ...circleNewNames];
+  for (const [chunkIdx, chunk] of commandLines.entries()) {
+    const knownBefore = knownSoFar().length;
     const ws = chunk.trim().split(/\s+/);
     if (ws[0] === "line") {
       const ni = ws.indexOf("new");
@@ -1498,7 +1502,10 @@ function parseContent(content) {
         if (rim[1]) circleNewNames.add(rim[1]);
       }
     }
+    if (knownSoFar().length !== knownBefore)
+      for (const n of knownSoFar()) if (!nameDefIdx.has(n)) nameDefIdx.set(n, chunkIdx);
   }
+  vertexNames.forEach((n) => nameDefIdx.set(n, -1));
   const allPointNames = new Set([
     ...vertexNames,
     ...lineNewNames,
@@ -1512,8 +1519,34 @@ function parseContent(content) {
     const k = words.indexOf("--");
     return k === -1 ? null : (words[k + 1] ?? "");
   };
-  for (const line of commandLines) {
+  // Every placement command gets its source line index ("src"): compile places
+  // points strictly in the order the commands are written.
+  const placementArrays = () => [
+    pointCmds, circlePointCmds, intersectPointCmds, circleCmds, inscribedCircleCmds,
+    circumscribedCircleCmds, tangentLineCmds, parallelPerpLineCmds, distanceCmds,
+    linearPointCmds, lineCmds, cubeCmds, cuboidCmds, pyramidCmds, prismCmds, coneCmds,
+    cylinderCmds, sphereCmds, quadCircumCmds,
+  ];
+  for (const [srcIdx, line] of commandLines.entries()) {
+    const placementLens = placementArrays().map((a) => a.length);
     let words = line.split(/\s+/);
+    // A command can only use points defined on its own line or above.
+    {
+      const ws = line.split(/\s+/);
+      const refWords =
+        ws[0] === "label" || ws[0] === "mark" || ws[0] === "area"
+          ? ws[1] === "arc" ? ws.slice(2, 4) : ws[1] === "angle" ? ws.slice(2, 3) : ws.slice(1, 2)
+          : ws.slice(1, ws.includes("new") ? ws.indexOf("new") : ws.includes("--") ? ws.indexOf("--") : ws.length);
+      const late = new Set();
+      for (const w of refWords)
+        for (const part of w.split("-")) {
+          const names = splitPointNames(part);
+          if (!names.length || !names.every((n) => allPointNames.has(n))) continue;
+          names.forEach((n) => { if ((nameDefIdx.get(n) ?? -1) > srcIdx) late.add(n); });
+        }
+      for (const n of late)
+        extraErrors.push(`"${line}": point "${n}" is used before it is defined (move this line below the one that creates "${n}")`);
+    }
     let color = null;
     const solidLens = [cubeCmds, cuboidCmds, pyramidCmds, prismCmds].map((a) => a.length);
     const styleSep = words[0] === "label" ? -1 : words.indexOf("--");
@@ -2207,6 +2240,7 @@ function parseContent(content) {
     } else {
       extraErrors.push(`Unknown command: "${line}"`);
     }
+    placementArrays().forEach((a, k) => a.slice(placementLens[k]).forEach((c) => (c.src = srcIdx)));
     if (autoLabelLines.has(line)) {
       const solids = [cubeCmds, cuboidCmds, pyramidCmds, prismCmds].flatMap((a, k) => a.slice(solidLens[k]));
       for (const c of solids)
@@ -2670,7 +2704,8 @@ function syntaxCheck(content) {
     const tvChars = splitPointNames(triangleSpec ?? "");
     if (
       tvChars.length !== 3 ||
-      !tvChars.every((c) => vertexNames.includes(c))
+      !tvChars.every((c) => allKnownNames.has(c)) ||
+      new Set(tvChars).size !== 3
     ) {
       errors.push(
         `"line ${lineType}": invalid triangle spec "${triangleSpec}"`,
@@ -3061,13 +3096,16 @@ function compile(content, size) {
     newPtsMap[pB1] = { x:  hw - ho, y: h * s,   pos: "above right" };
   }
 
-  const lineGeoms = lineCmds.map(
-    ({ lineType, triangleSpec, specWords, newNames }) => {
+  // Triangle line constructions on any 3 known points (basis, solids, new points).
+  // Re-computed once solids and later points are placed.
+  const lineGeomOf = ({ lineType, triangleSpec, specWords, newNames }) => {
       const vp = {};
-      for (const ch of splitPointNames(triangleSpec)) {
-        const idx = labels.findIndex((l) => l.label === ch);
-        if (idx !== -1) vp[ch] = positions[idx];
+      const triPts = splitPointNames(triangleSpec);
+      for (const ch of triPts) {
+        const p = lookupPt(ch);
+        if (p) vp[ch] = p;
       }
+      if (triPts.some((ch) => !vp[ch])) return { p1: null, p2: null };
       let p1 = null,
         p2 = null;
       const pts = {};
@@ -3157,112 +3195,85 @@ function compile(content, size) {
       }
       Object.assign(newPtsMap, pts);
       return { p1, p2 };
-    },
-  );
+  };
+  const lineGeoms = lineCmds.map(() => ({ p1: null, p2: null }));
 
-  // Register cube vertex positions (must precede pointCmds so lookupPt finds them).
-  if (cubeCmds.length > 0) {
-    const defaultS = { small: 2.46, medium: 4, large: 6.15 }[size];
-    for (const { pts, sideLen } of cubeCmds) {
-      const cubeS  = sideLen ?? defaultS;
-      const cubeDX = cubeS * 0.5;
-      const cubeDY = cubeS * 0.325;
-      const [pA, pB, pC, pD, pA1, pB1, pC1, pD1] = pts;
-      newPtsMap[pA]  = { x: 0,                 y: 0,                pos: "below left"  };
-      newPtsMap[pB]  = { x: cubeDX,            y: cubeDY,           pos: "below"       };
-      newPtsMap[pC]  = { x: cubeS + cubeDX,    y: cubeDY,           pos: "below right" };
-      newPtsMap[pD]  = { x: cubeS,             y: 0,                pos: "below right" };
-      newPtsMap[pA1] = { x: 0,                 y: cubeS,            pos: "above left"  };
-      newPtsMap[pB1] = { x: cubeDX,            y: cubeS + cubeDY,   pos: "above left"  };
-      newPtsMap[pC1] = { x: cubeS + cubeDX,    y: cubeS + cubeDY,   pos: "above right" };
-      newPtsMap[pD1] = { x: cubeS,             y: cubeS,            pos: "above"       };
-    }
-  }
+  // ── Point placement ─────────────────────────────────────────────────────────
+  // Every command that creates points is one step; steps run strictly in the
+  // order the commands are written (basis shape first), so a command can use
+  // any point defined above it. Within one command, steps keep the phase order
+  // below (e.g. a cone's base circle before its apex).
+  const circleR = { small: 1.5, medium: 2.0, large: 3.8 }[size];
+  const cubeScale = { small: 2.46, medium: 4, large: 6.15 }[size];
+  const sizeScale = cubeScale / 4; // 1.0 at medium; explicit solid dims are in medium units
 
-  // Register pyramid vertex positions (must precede pointCmds).
-  if (pyramidCmds.length > 0) {
-    const cubeScale = { small: 2.46, medium: 4, large: 6.15 }[size];
-    const sizeScale = cubeScale / 4; // 1.0 at medium; explicit dims are in medium units
-    for (const { pts, internalD, baseLen, height, isRight, triBase, rotCount } of pyramidCmds) {
-      const [pS, pA, pB, pC] = pts;
-      if (triBase) {
-        const L = baseLen != null ? baseLen * sizeScale : cubeScale * 1.75;
-        const H = height  != null ? height  * sizeScale : cubeScale * 1.5;
-        const { A, B, C } = triBaseLayout(L, rotCount);
-        newPtsMap[pA] = A;
-        newPtsMap[pB] = B;
-        newPtsMap[pC] = C;
-        newPtsMap[pS] = { x: (A.x + B.x + C.x) / 3, y: H, pos: "above" }; // above base centroid
-      } else {
-        const L = baseLen != null ? baseLen * sizeScale : cubeScale;
-        const H = height  != null ? height  * sizeScale : cubeScale;
-        const dX = L * 0.5;
-        const dY = L * 0.325;
-        // Clockwise base (y-up): A(front-left) → B(back-left) → C(back-right) → D(front-right)
-        newPtsMap[pA]        = { x: 0,      y: 0,   pos: "below left"  };
-        newPtsMap[pB]        = { x: dX,     y: dY,  pos: "left"        };
-        newPtsMap[pC]        = { x: L + dX, y: dY,  pos: "right"       };
-        newPtsMap[internalD] = { x: L,      y: 0,   pos: "below right" };
-        newPtsMap[pS]        = isRight
-          ? { x: dX,              y: dY + H,     pos: "above left" }
-          : { x: (L + dX) / 2,   y: dY / 2 + H, pos: "above"      };
-      }
-      // Implicit base center O (centroid of the base; foot of the height for regular pyramids),
-      // unless the pyramid itself uses the name O. Later "new O" commands override it.
-      const base = triBase ? [pA, pB, pC] : [pA, pB, pC, internalD];
-      if (!base.includes(PYRAMID_CENTER) && pS !== PYRAMID_CENTER) {
-        const bp = base.map((n) => newPtsMap[n]);
-        newPtsMap[PYRAMID_CENTER] = {
-          x: bp.reduce((t, p) => t + p.x, 0) / bp.length,
-          y: bp.reduce((t, p) => t + p.y, 0) / bp.length,
-          pos: "below",
-        };
-      }
-    }
-  }
+  const getCircleR = (circleCmd) => {
+    if (!circleCmd.fromExisting) return circleCmd.customRadius ?? circleR;
+    const rPt = circleCmd.radiusPt ?? circleCmd.northPt;
+    const cp = lookupPt(circleCmd.center),
+      np = rPt ? lookupPt(rPt) : null;
+    return cp && np ? Math.hypot(cp.x - np.x, cp.y - np.y) : circleR;
+  };
 
-  // Expand cone into draw commands: apex → right tangent-touch and apex → left tangent-touch.
-  for (const { apexName, internalT1, internalT2 } of coneCmds) {
-    drawCmds.push({ drawType: "segment", pts: [apexName, internalT1], lineStyle: null });
-    drawCmds.push({ drawType: "segment", pts: [apexName, internalT2], lineStyle: null });
-  }
+  const placeCube = ({ pts, sideLen }) => {
+    const cubeS  = sideLen ?? cubeScale;
+    const cubeDX = cubeS * 0.5;
+    const cubeDY = cubeS * 0.325;
+    const [pA, pB, pC, pD, pA1, pB1, pC1, pD1] = pts;
+    newPtsMap[pA]  = { x: 0,                 y: 0,                pos: "below left"  };
+    newPtsMap[pB]  = { x: cubeDX,            y: cubeDY,           pos: "below"       };
+    newPtsMap[pC]  = { x: cubeS + cubeDX,    y: cubeDY,           pos: "below right" };
+    newPtsMap[pD]  = { x: cubeS,             y: 0,                pos: "below right" };
+    newPtsMap[pA1] = { x: 0,                 y: cubeS,            pos: "above left"  };
+    newPtsMap[pB1] = { x: cubeDX,            y: cubeS + cubeDY,   pos: "above left"  };
+    newPtsMap[pC1] = { x: cubeS + cubeDX,    y: cubeS + cubeDY,   pos: "above right" };
+    newPtsMap[pD1] = { x: cubeS,             y: cubeS,            pos: "above"       };
+  };
 
-  // Expand cylinder into draw commands: two vertical side segments.
-  for (const { bottomRim, topRim, internalBL, internalTL } of cylinderCmds) {
-    drawCmds.push({ drawType: "segment", pts: [bottomRim, topRim],   lineStyle: null });
-    drawCmds.push({ drawType: "segment", pts: [internalBL, internalTL], lineStyle: null });
-  }
-
-  // Expand pyramid into draw commands — just edges, solid or dashed.
-  for (const { pts, internalD, triBase, rotCount } of pyramidCmds) {
+  const placePyramid = ({ pts, internalD, baseLen, height, isRight, triBase, rotCount }) => {
     const [pS, pA, pB, pC] = pts;
-    const seg = (a, b, dashed = false) =>
-      drawCmds.push({ drawType: "segment", pts: [a, b], lineStyle: dashed ? "dashed" : null });
     if (triBase) {
-      if (rotCount === 1) {
-        seg(pA, pB, true);  seg(pB, pC, true);  seg(pC, pA);
-        seg(pC, pS);        seg(pA, pS);         seg(pB, pS, true);
-      } else {
-        // default and >>rot >>rot
-        seg(pC, pA);        seg(pA, pB);         seg(pB, pC, true);
-        seg(pC, pS);        seg(pA, pS);         seg(pB, pS);
-      }
+      const L = baseLen != null ? baseLen * sizeScale : cubeScale * 1.75;
+      const H = height  != null ? height  * sizeScale : cubeScale * 1.5;
+      const { A, B, C } = triBaseLayout(L, rotCount);
+      newPtsMap[pA] = A;
+      newPtsMap[pB] = B;
+      newPtsMap[pC] = C;
+      newPtsMap[pS] = { x: (A.x + B.x + C.x) / 3, y: H, pos: "above" }; // above base centroid
     } else {
-      const pD = internalD;
-      // Clockwise base ABCD (y-up): A(front-left), B(back-left), C(back-right), D(front-right)
-      seg(pA, pS);        seg(pD, pS);        seg(pC, pS);        // solid laterals A,D,C
-      seg(pA, pD);        seg(pD, pC);                            // solid front and right base
-      seg(pB, pS, true);  seg(pA, pB, true);  seg(pB, pC, true); // dashed: B lateral + B base edges
+      const L = baseLen != null ? baseLen * sizeScale : cubeScale;
+      const H = height  != null ? height  * sizeScale : cubeScale;
+      const dX = L * 0.5;
+      const dY = L * 0.325;
+      // Clockwise base (y-up): A(front-left) → B(back-left) → C(back-right) → D(front-right)
+      newPtsMap[pA]        = { x: 0,      y: 0,   pos: "below left"  };
+      newPtsMap[pB]        = { x: dX,     y: dY,  pos: "left"        };
+      newPtsMap[pC]        = { x: L + dX, y: dY,  pos: "right"       };
+      newPtsMap[internalD] = { x: L,      y: 0,   pos: "below right" };
+      newPtsMap[pS]        = isRight
+        ? { x: dX,              y: dY + H,     pos: "above left" }
+        : { x: (L + dX) / 2,   y: dY / 2 + H, pos: "above"      };
     }
-  }
+    // Implicit base center O (centroid of the base; foot of the height for regular pyramids),
+    // unless the pyramid itself uses the name O. Later "new O" commands override it.
+    const base = triBase ? [pA, pB, pC] : [pA, pB, pC, internalD];
+    if (!base.includes(PYRAMID_CENTER) && pS !== PYRAMID_CENTER) {
+      const bp = base.map((n) => newPtsMap[n]);
+      newPtsMap[PYRAMID_CENTER] = {
+        x: bp.reduce((t, p) => t + p.x, 0) / bp.length,
+        y: bp.reduce((t, p) => t + p.y, 0) / bp.length,
+        pos: "below",
+      };
+    }
+  };
 
   // Triangular prism: pyramid-tri base ABC copied up by H to A1B1C1; implicit centers
   // O (base centroid) and O1 (top centroid) unless the prism itself uses those names.
-  for (const { pts, baseLen, height, rotCount } of prismCmds) {
-    const cubeScale = { small: 2.46, medium: 4, large: 6.15 }[size];
-    const sizeScale = cubeScale / 4;
+  const prismHeight = ({ height }) => (height != null ? height * sizeScale : cubeScale * 1.5);
+  const placePrism = (cmd) => {
+    const { pts, baseLen, rotCount } = cmd;
     const L = baseLen != null ? baseLen * sizeScale : cubeScale * 1.75;
-    const H = height != null ? height * sizeScale : cubeScale * 1.5;
+    const H = prismHeight(cmd);
     const [pA, pB, pC, pA1, pB1, pC1] = pts;
     const base = triBaseLayout(L, rotCount);
     const topPos = rotCount === 1
@@ -3278,22 +3289,9 @@ function compile(content, size) {
     const cy = (base.A.y + base.B.y + base.C.y) / 3;
     if (!pts.includes(PYRAMID_CENTER)) newPtsMap[PYRAMID_CENTER] = { x: cx, y: cy, pos: "below" };
     if (!pts.includes(PRISM_TOP_CENTER)) newPtsMap[PRISM_TOP_CENTER] = { x: cx, y: cy + H, pos: "above" };
+  };
 
-    const seg = (a, b, dashed = false) =>
-      drawCmds.push({ drawType: "segment", pts: [a, b], lineStyle: dashed ? "dashed" : null });
-    seg(pA1, pB1); seg(pB1, pC1); seg(pC1, pA1); // top face: always visible
-    seg(pA, pA1);  seg(pC, pC1);  seg(pC, pA);
-    if (rotCount === 1) {
-      // B is the back vertex: its base edges and vertical edge are hidden
-      seg(pA, pB, true); seg(pB, pC, true); seg(pB, pB1, true);
-    } else {
-      // BC is the hidden back edge of the base
-      seg(pA, pB); seg(pB, pB1); seg(pB, pC, true);
-    }
-  }
-
-  // Register cuboid vertex positions (must precede pointCmds).
-  for (const { pts, L, W, H } of cuboidCmds) {
+  const placeCuboid = ({ pts, L, W, H }) => {
     const [pA, pB, pC, pD, pA1, pB1, pC1, pD1] = pts;
     const dX = W / 2;
     const dY = 1.3 * W / 4;
@@ -3305,31 +3303,24 @@ function compile(content, size) {
     newPtsMap[pB1] = { x: dX,      y: H + dY,   pos: "above left"  };
     newPtsMap[pC1] = { x: L + dX,  y: H + dY,   pos: "above right" };
     newPtsMap[pD1] = { x: L,       y: H,        pos: "above"       };
-  }
+  };
 
-  // Compute positions for explicit points on sides. Re-run once points on
-  // circles / circumscribed quadrilaterals are known.
-  const placeRatioPoints = (onlyMissing = false) => {
-    for (const { sideSpec, ratioStr, name } of pointCmds) {
-      if (onlyMissing && lookupPt(name)) continue;
-      const [r1, r2] = ratioStr.split(":").map(Number);
-      const t = r1 / (r1 + r2);
-      const [sp0, sp1] = splitPointNames(sideSpec);
-      const p1 = lookupPt(sp0);
-      const p2 = lookupPt(sp1);
-      if (p1 && p2) {
-        newPtsMap[name] = {
-          x: p1.x + t * (p2.x - p1.x),
-          y: p1.y + t * (p2.y - p1.y),
-        };
-      }
+  // Point dividing a segment in a ratio ("point AB 1:2 new K").
+  const placeRatioPoint = ({ sideSpec, ratioStr, name }) => {
+    const [r1, r2] = ratioStr.split(":").map(Number);
+    const t = r1 / (r1 + r2);
+    const [sp0, sp1] = splitPointNames(sideSpec);
+    const p1 = lookupPt(sp0);
+    const p2 = lookupPt(sp1);
+    if (p1 && p2) {
+      newPtsMap[name] = {
+        x: p1.x + t * (p2.x - p1.x),
+        y: p1.y + t * (p2.y - p1.y),
+      };
     }
   };
-  placeRatioPoints();
 
-  // Circle point positions must be in newPtsMap before draw commands run.
-  const circleR = { small: 1.5, medium: 2.0, large: 3.8 }[size];
-  for (const { center, northPt, fromExisting, customRadius } of circleCmds) {
+  const placeCircle = ({ center, northPt, fromExisting, customRadius }) => {
     if (fromExisting) {
       // Points already exist; tag northPt with originX/originY for arc detection.
       const cp = lookupPt(center);
@@ -3354,20 +3345,12 @@ function compile(content, size) {
           pos: "right",
         };
     }
-  }
-
-  const getCircleR = (circleCmd) => {
-    if (!circleCmd.fromExisting) return circleCmd.customRadius ?? circleR;
-    const rPt = circleCmd.radiusPt ?? circleCmd.northPt;
-    const cp = lookupPt(circleCmd.center),
-      np = rPt ? lookupPt(rPt) : null;
-    return cp && np ? Math.hypot(cp.x - np.x, cp.y - np.y) : circleR;
   };
 
-  // Cone: compute apex (S) and tangent-touch points (T1 right, T2 left) positions.
-  for (const { apexName, internalT1, internalT2, circleName, customRadius: coneR, customHeight: coneH } of coneCmds) {
+  // Cone: apex (S) and tangent-touch points (T1 right, T2 left).
+  const placeCone = ({ apexName, internalT1, internalT2, circleName, customRadius: coneR, customHeight: coneH }) => {
     const circleCmd = circleCmds.find((c) => c.name === circleName);
-    if (!circleCmd) continue;
+    if (!circleCmd) return;
     const cx = 0, cy = 0; // cone center is always at origin (standalone shape)
     const R = coneR ?? circleR;
     const hScale = 0.5;
@@ -3389,44 +3372,70 @@ function compile(content, size) {
     }
     newPtsMap[internalT1] = { x: cx + xt, y: yt, originX: cx, originY: cy };
     newPtsMap[internalT2] = { x: cx - xt, y: yt, originX: cx, originY: cy };
-  }
+  };
 
-  // Cylinder: set up all 6 points (bottom center/rim/left, top center/rim/left).
-  for (const { bottomCenter, bottomRim, topCenter, topRim, internalBL, internalTL, bottomCircleName, customRadius: cylR, customHeight: cylH } of cylinderCmds) {
+  // Cylinder: all 6 points (bottom center/rim/left, top center/rim/left).
+  const placeCylinder = ({ bottomCenter, bottomRim, topCenter, topRim, internalBL, internalTL, customRadius: cylR, customHeight: cylH }) => {
     const R = cylR ?? circleR;
     const H = cylH ?? R * 2;
-    const hScale = 0.5;
-    const Ry = R * hScale;
-    // Bottom ellipse at y=0
     newPtsMap[bottomCenter] = { x: 0, y: 0,  pos: "below" };
     newPtsMap[bottomRim]    = { x: R, y: 0,  originX: 0, originY: 0, pos: "right" };
     newPtsMap[internalBL]   = { x: -R, y: 0, originX: 0, originY: 0 };
-    // Top ellipse at y=H
     newPtsMap[topCenter] = { x: 0,  y: H, pos: "above" };
     newPtsMap[topRim]    = { x: R,  y: H, originX: 0, originY: H, pos: "right" };
     newPtsMap[internalTL] = { x: -R, y: H, originX: 0, originY: H };
-  }
+  };
 
   // Sphere: X and Y share the rightmost point (labels split above/below);
   // hidden left/right points split the equator into back (dashed) and front.
-  // Existing-point spheres are placed by placeExistingSpheres() (re-run after
-  // intersection points are known, since O or X may be one).
-  for (const { center, xName, yName, internalL, internalR, customRadius: sphR, fromExisting } of sphereCmds) {
-    if (fromExisting) continue;
-    const R = sphR ?? circleR;
-    newPtsMap[center] = { x: 0, y: 0, pos: "below" };
-    newPtsMap[xName] = { x: R, y: 0, originX: 0, originY: 0, hScale: 1, pos: "above right" };
-    newPtsMap[yName] = { x: R, y: 0, originX: 0, originY: 0, hScale: SPHERE_EQUATOR_SCALE, pos: "below right" };
-    newPtsMap[internalL] = { x: -R, y: 0, originX: 0, originY: 0 };
-    newPtsMap[internalR] = { x: R, y: 0, originX: 0, originY: 0 };
-  }
-  // Inscribed and circumscribed circles: compute geometry from triangle positions.
+  const placeSphere = ({ center, xName, yName, internalL, internalR, customRadius: sphR, fromExisting, inscribe, fit }) => {
+    if (!fromExisting) {
+      const R = sphR ?? circleR;
+      newPtsMap[center] = { x: 0, y: 0, pos: "below" };
+      newPtsMap[xName] = { x: R, y: 0, originX: 0, originY: 0, hScale: 1, pos: "above right" };
+      newPtsMap[yName] = { x: R, y: 0, originX: 0, originY: 0, hScale: SPHERE_EQUATOR_SCALE, pos: "below right" };
+      newPtsMap[internalL] = { x: -R, y: 0, originX: 0, originY: 0 };
+      newPtsMap[internalR] = { x: R, y: 0, originX: 0, originY: 0 };
+      return;
+    }
+    if (inscribe) {
+      // Cube ABCDA1B1C1D1: center = mid A–C1; inscribe touches face DCC1D1 at its center.
+      const A = lookupPt(inscribe[0]),
+        D = lookupPt(inscribe[3]),
+        C1 = lookupPt(inscribe[6]);
+      if (!A || !D || !C1) return;
+      const O = { x: (A.x + C1.x) / 2, y: (A.y + C1.y) / 2 };
+      newPtsMap[center] = { ...O, pos: "above right" };
+      if (fit === "circumscribe") {
+        // Through all 8 vertices: radius |OC1|, X at 0° (Y gets created there too).
+        const R = Math.hypot(C1.x - O.x, C1.y - O.y);
+        newPtsMap[xName] = { x: O.x + R, y: O.y, originX: O.x, originY: O.y, hScale: 1, pos: "below right" };
+      } else {
+        newPtsMap[xName] = { x: (D.x + C1.x) / 2, y: (D.y + C1.y) / 2, pos: "above right" };
+      }
+    }
+    const cp = lookupPt(center),
+      xp = lookupPt(xName);
+    if (!cp || !xp) return;
+    const R = Math.hypot(xp.x - cp.x, xp.y - cp.y);
+    const o = { originX: cp.x, originY: cp.y };
+    newPtsMap[internalL] = { x: cp.x - R, y: cp.y, ...o };
+    newPtsMap[internalR] = { x: cp.x + R, y: cp.y, ...o };
+    // Y: keep an existing point; otherwise create it at the right end.
+    if (!lookupPt(yName))
+      newPtsMap[yName] = { x: cp.x + R, y: cp.y, ...o, hScale: SPHERE_EQUATOR_SCALE, pos: "below right" };
+  };
+
+  // Inscribed and circumscribed circles: geometry from the triangle's positions.
   const computedCircleGeoms = [];
-  for (const { triSpec, center, northPt, touchNames, style, color, circleName } of inscribedCircleCmds) {
-    const triIdx = splitPointNames(triSpec)
-      .map((c) => labels.findIndex((l) => l.label === c));
-    if (triIdx.some((i) => i === -1)) continue;
-    const [A, B, C] = triIdx.map((i) => positions[i]);
+  const triPts = (triSpec) => {
+    const ps = splitPointNames(triSpec).map(lookupPt);
+    return ps.length === 3 && ps.every(Boolean) ? ps : null;
+  };
+  const placeInscribed = ({ triSpec, center, northPt, touchNames, style, color, circleName }) => {
+    const tp = triPts(triSpec);
+    if (!tp) return;
+    const [A, B, C] = tp;
     const a = Math.hypot(C.x - B.x, C.y - B.y);
     const b = Math.hypot(A.x - C.x, A.y - C.y);
     const c2 = Math.hypot(B.x - A.x, B.y - A.y);
@@ -3440,52 +3449,36 @@ function compile(content, size) {
       tcy = (A.y + B.y + C.y) / 3;
     newPtsMap[center] = { x: cx, y: cy, pos: triLabelPos(cx, cy, tcx, tcy) };
     if (northPt)
-      newPtsMap[northPt] = {
-        x: cx + r,
-        y: cy,
-        originX: cx,
-        originY: cy,
-        pos: "right",
-      };
+      newPtsMap[northPt] = { x: cx + r, y: cy, originX: cx, originY: cy, pos: "right" };
     if (touchNames.length >= 3) {
       // touch on BC (side a): from B, distance s-b
       const tBC = (s - b) / a;
       newPtsMap[touchNames[0]] = {
-        x: B.x + tBC * (C.x - B.x),
-        y: B.y + tBC * (C.y - B.y),
-        originX: cx,
-        originY: cy,
+        x: B.x + tBC * (C.x - B.x), y: B.y + tBC * (C.y - B.y), originX: cx, originY: cy,
       };
       // touch on CA (side b): from C, distance s-c2
       const tCA = (s - c2) / b;
       newPtsMap[touchNames[1]] = {
-        x: C.x + tCA * (A.x - C.x),
-        y: C.y + tCA * (A.y - C.y),
-        originX: cx,
-        originY: cy,
+        x: C.x + tCA * (A.x - C.x), y: C.y + tCA * (A.y - C.y), originX: cx, originY: cy,
       };
       // touch on AB (side c): from A, distance s-a
       const tAB = (s - a) / c2;
       newPtsMap[touchNames[2]] = {
-        x: A.x + tAB * (B.x - A.x),
-        y: A.y + tAB * (B.y - A.y),
-        originX: cx,
-        originY: cy,
+        x: A.x + tAB * (B.x - A.x), y: A.y + tAB * (B.y - A.y), originX: cx, originY: cy,
       };
     }
     computedCircleGeoms.push({ cx, cy, r, style, color, circleName });
-  }
-  for (const { triSpec, center, northPt, style, color, circleName } of circumscribedCircleCmds) {
-    const triIdx = splitPointNames(triSpec)
-      .map((c) => labels.findIndex((l) => l.label === c));
-    if (triIdx.some((i) => i === -1)) continue;
-    const [A, B, C] = triIdx.map((i) => positions[i]);
+  };
+  const placeCircumscribed = ({ triSpec, center, northPt, style, color, circleName }) => {
+    const tp = triPts(triSpec);
+    if (!tp) return;
+    const [A, B, C] = tp;
     const ax = B.x - A.x,
       ay = B.y - A.y;
     const bx = C.x - A.x,
       by = C.y - A.y;
     const D = 2 * (ax * by - ay * bx);
-    if (Math.abs(D) < 1e-10) continue;
+    if (Math.abs(D) < 1e-10) return;
     const ux = (by * (ax * ax + ay * ay) - ay * (bx * bx + by * by)) / D;
     const uy = (ax * (bx * bx + by * by) - bx * (ax * ax + ay * ay)) / D;
     const cx = A.x + ux,
@@ -3495,136 +3488,80 @@ function compile(content, size) {
       tcy = (A.y + B.y + C.y) / 3;
     newPtsMap[center] = { x: cx, y: cy, pos: triLabelPos(cx, cy, tcx, tcy) };
     if (northPt)
-      newPtsMap[northPt] = {
-        x: cx + r,
-        y: cy,
-        originX: cx,
-        originY: cy,
-        pos: "right",
-      };
+      newPtsMap[northPt] = { x: cx + r, y: cy, originX: cx, originY: cy, pos: "right" };
     computedCircleGeoms.push({ cx, cy, r, style, color, circleName });
-  }
-
-  const createdSphereY = new Set();
-  const placeExistingSpheres = () => {
-    for (const { center, xName, yName, internalL, internalR, fromExisting, inscribe, fit } of sphereCmds) {
-      if (!fromExisting) continue;
-      if (inscribe) {
-        // Cube ABCDA1B1C1D1: center = mid A–C1; inscribe touches face DCC1D1 at its center.
-        const A = lookupPt(inscribe[0]),
-          D = lookupPt(inscribe[3]),
-          C1 = lookupPt(inscribe[6]);
-        if (!A || !D || !C1) continue;
-        const O = { x: (A.x + C1.x) / 2, y: (A.y + C1.y) / 2 };
-        newPtsMap[center] = { ...O, pos: "above right" };
-        if (fit === "circumscribe") {
-          // Through all 8 vertices: radius |OC1|, X at 0° (Y gets created there too).
-          const R = Math.hypot(C1.x - O.x, C1.y - O.y);
-          newPtsMap[xName] = { x: O.x + R, y: O.y, originX: O.x, originY: O.y, hScale: 1, pos: "below right" };
-        } else {
-          newPtsMap[xName] = { x: (D.x + C1.x) / 2, y: (D.y + C1.y) / 2, pos: "above right" };
-        }
-      }
-      const cp = lookupPt(center),
-        xp = lookupPt(xName);
-      if (!cp || !xp) continue;
-      const R = Math.hypot(xp.x - cp.x, xp.y - cp.y);
-      const o = { originX: cp.x, originY: cp.y };
-      newPtsMap[internalL] = { x: cp.x - R, y: cp.y, ...o };
-      newPtsMap[internalR] = { x: cp.x + R, y: cp.y, ...o };
-      // Y: keep an existing point; otherwise create it at the right end.
-      if (createdSphereY.has(yName) || !lookupPt(yName)) {
-        createdSphereY.add(yName);
-        newPtsMap[yName] = { x: cp.x + R, y: cp.y, ...o, hScale: SPHERE_EQUATOR_SCALE, pos: "below right" };
-      }
-    }
   };
-  placeExistingSpheres();
+
+  // Point on a circle at an angle ("point O-OX 40 new K").
+  const placeCirclePoint = ({ circleName, angleStr, name }) => {
+    const circleCmd = circles.find((c) => c.name === circleName);
+    if (!circleCmd) return;
+    const center = lookupPt(circleCmd.center);
+    if (!center) return;
+    const R = getCircleR(circleCmd);
+    const hScale = circleCmd.hScale ?? 1;
+    const rad = (parseFloat(angleStr) * Math.PI) / 180;
+    newPtsMap[name] = {
+      x: center.x + R * Math.cos(rad),
+      y: center.y + R * hScale * Math.sin(rad),
+      originX: center.x,
+      originY: center.y,
+      hScale,
+    };
+  };
 
   // Quadrilateral circumscribed around a circle: vertices = intersections of
   // neighbouring tangents; A = bottom-left vertex, then clockwise (like the basis quad).
-  const placeQuadCircum = () => {
-    for (const { circleName, angles, pts, touchNames } of quadCircumCmds) {
-      const circleCmd = circles.find((c) => c.name === circleName);
-      if (!circleCmd) continue;
-      const c = lookupPt(circleCmd.center);
-      if (!c) continue;
-      const R = getCircleR(circleCmd);
-      const t = angles.map((a) => ((a % 360) + 360) % 360).sort((a, b) => a - b);
-      // vertex k lies between tangents t[k] and t[k+1]
-      const verts = t.map((a, k) => {
-        const b = k === 3 ? t[0] + 360 : t[k + 1];
-        const mid = (a + b) / 2, d = R / Math.cos(((b - a) / 2) * Math.PI / 180);
-        return { ang: mid % 360, x: c.x + d * Math.cos(mid * Math.PI / 180), y: c.y + d * Math.sin(mid * Math.PI / 180), k };
-      });
-      const angDist = (a, b) => Math.abs(((a - b + 540) % 360) - 180);
-      const start = verts.reduce((best, v) => (angDist(v.ang, 225) < angDist(best.ang, 225) ? v : best)).k;
-      const ordered = [0, 1, 2, 3].map((j) => verts[(start - j + 4) % 4]); // clockwise
-      ordered.forEach((v, j) => {
-        newPtsMap[pts[j]] = { x: v.x, y: v.y, pos: triLabelPos(v.x, v.y, c.x, c.y) };
-        // side from this vertex to the next one (clockwise) touches the circle at tangent t[v.k]
-        if (touchNames[j]) {
-          const a = (t[v.k] * Math.PI) / 180;
-          const x = c.x + R * Math.cos(a), y = c.y + R * Math.sin(a);
-          newPtsMap[touchNames[j]] = { x, y, originX: c.x, originY: c.y, pos: triLabelPos(x, y, c.x, c.y) };
-        }
-      });
-    }
+  const placeQuadCircum = ({ circleName, angles, pts, touchNames }) => {
+    const circleCmd = circles.find((c) => c.name === circleName);
+    if (!circleCmd) return;
+    const c = lookupPt(circleCmd.center);
+    if (!c) return;
+    const R = getCircleR(circleCmd);
+    const t = angles.map((a) => ((a % 360) + 360) % 360).sort((a, b) => a - b);
+    // vertex k lies between tangents t[k] and t[k+1]
+    const verts = t.map((a, k) => {
+      const b = k === 3 ? t[0] + 360 : t[k + 1];
+      const mid = (a + b) / 2, d = R / Math.cos(((b - a) / 2) * Math.PI / 180);
+      return { ang: mid % 360, x: c.x + d * Math.cos(mid * Math.PI / 180), y: c.y + d * Math.sin(mid * Math.PI / 180), k };
+    });
+    const angDist = (a, b) => Math.abs(((a - b + 540) % 360) - 180);
+    const start = verts.reduce((best, v) => (angDist(v.ang, 225) < angDist(best.ang, 225) ? v : best)).k;
+    const ordered = [0, 1, 2, 3].map((j) => verts[(start - j + 4) % 4]); // clockwise
+    ordered.forEach((v, j) => {
+      newPtsMap[pts[j]] = { x: v.x, y: v.y, pos: triLabelPos(v.x, v.y, c.x, c.y) };
+      // side from this vertex to the next one (clockwise) touches the circle at tangent t[v.k]
+      if (touchNames[j]) {
+        const a = (t[v.k] * Math.PI) / 180;
+        const x = c.x + R * Math.cos(a), y = c.y + R * Math.sin(a);
+        newPtsMap[touchNames[j]] = { x, y, originX: c.x, originY: c.y, pos: triLabelPos(x, y, c.x, c.y) };
+      }
+    });
   };
 
-  // Compute positions for explicit points on circles. Re-run after
-  // intersection points are known, for circles centred on one of them.
-  const placeCirclePoints = () => {
-    for (const { circleName, angleStr, name } of circlePointCmds) {
-      const circleCmd = circles.find((c) => c.name === circleName);
-      if (!circleCmd) continue;
-      const center = lookupPt(circleCmd.center);
-      if (!center) continue;
-      const R = getCircleR(circleCmd);
-      const hScale = circleCmd.hScale ?? 1;
-      const rad = (parseFloat(angleStr) * Math.PI) / 180;
-      newPtsMap[name] = {
-        x: center.x + R * Math.cos(rad),
-        y: center.y + R * hScale * Math.sin(rad),
-        originX: center.x,
-        originY: center.y,
-        hScale,
-      };
-    }
+  // Foot of the perpendicular ("line distance C AB new K").
+  const placeDistanceFoot = ({ fromPt, segPts, newName }) => {
+    const C = lookupPt(fromPt);
+    const L = lookupPt(segPts[0]);
+    const M = lookupPt(segPts[1]);
+    if (!C || !L || !M) return;
+    const ex = M.x - L.x, ey = M.y - L.y;
+    const len2 = ex * ex + ey * ey;
+    if (len2 < 1e-12) return;
+    const t = ((C.x - L.x) * ex + (C.y - L.y) * ey) / len2;
+    newPtsMap[newName] = { x: L.x + t * ex, y: L.y + t * ey };
   };
-  placeCirclePoints();
-  placeQuadCircum();
-  placeRatioPoints(true);
 
-  // Compute foot-of-perpendicular for "line distance" commands. Re-run after
-  // intersection points are known, since the point or segment may use one.
-  const placeDistanceFeet = () => {
-    for (const { fromPt, segPts, newName } of distanceCmds) {
-      const C = lookupPt(fromPt);
-      const L = lookupPt(segPts[0]);
-      const M = lookupPt(segPts[1]);
-      if (!C || !L || !M) continue;
-      const ex = M.x - L.x, ey = M.y - L.y;
-      const len2 = ex * ex + ey * ey;
-      if (len2 < 1e-12) continue;
-      const t = ((C.x - L.x) * ex + (C.y - L.y) * ey) / len2;
-      newPtsMap[newName] = { x: L.x + t * ex, y: L.y + t * ey };
-    }
-  };
-  placeDistanceFeet();
-
-  // Compute linear points: point on a line at a given distance from a reference point.
+  // Point on a line at a given distance from a reference point.
   // dist is specified in medium-scale units; multiply by geoScale to match rendered size.
-  // Re-run after tangent/intersection points are known, since the line may use one.
-  const placeLinearPoints = () => {
-  for (const { lineSpec, refPt, dist, left, newName } of linearPointCmds) {
+  const placeLinearPoint = ({ lineSpec, refPt, dist, left, newName }) => {
     const A = lookupPt(lineSpec[0]);
     const B = lookupPt(lineSpec[1]);
     const R = lookupPt(refPt);
-    if (!A || !B || !R) continue;
+    if (!A || !B || !R) return;
     const ex = B.x - A.x, ey = B.y - A.y;
     const len = Math.hypot(ex, ey);
-    if (len < 1e-10) continue;
+    if (len < 1e-10) return;
     const ux = ex / len, uy = ey / len;
     const sign = left ? -1 : 1;
     const scaledDist = dist * geoScale;
@@ -3632,19 +3569,17 @@ function compile(content, size) {
       x: R.x + sign * scaledDist * ux,
       y: R.y + sign * scaledDist * uy,
     };
-  }
   };
-  placeLinearPoints();
 
   // Parallel / perpendicular lines: place the second point D on the derived line through C.
-  for (const { lineKind, refSegNames, throughPt, newName } of parallelPerpLineCmds) {
+  const placeParPerp = ({ lineKind, refSegNames, throughPt, newName }) => {
     const pA = lookupPt(refSegNames[0]);
     const pB = lookupPt(refSegNames[1]);
     const pC = lookupPt(throughPt);
-    if (!pA || !pB || !pC) continue;
+    if (!pA || !pB || !pC) return;
     const dx = pB.x - pA.x, dy = pB.y - pA.y;
     const len = Math.hypot(dx, dy);
-    if (len < 1e-10) continue;
+    if (len < 1e-10) return;
     const ux = dx / len, uy = dy / len;
     // Direction of the new line: same as AB for parallel, perpendicular for perpendicular.
     const dirX = lineKind === "parallel" ? ux : -uy;
@@ -3653,15 +3588,15 @@ function compile(content, size) {
       x: pC.x + dirX * circleR,
       y: pC.y + dirY * circleR,
     };
-  }
+  };
 
   // Tangent line: place new point B along the tangent at the given circle/ellipse point.
-  for (const { circleName, pointName, newName } of tangentLineCmds) {
+  const placeTangent = ({ circleName, pointName, newName }) => {
     const circleCmd = circles.find((c) => c.name === circleName);
-    if (!circleCmd) continue;
+    if (!circleCmd) return;
     const center = lookupPt(circleCmd.center);
     const pt = lookupPt(pointName);
-    if (!center || !pt) continue;
+    if (!center || !pt) return;
     const hScale = circleCmd.hScale ?? 1;
     const rdx = pt.x - center.x,
       rdy = pt.y - center.y;
@@ -3670,7 +3605,7 @@ function compile(content, size) {
     const tx_raw = -rdy / hScale,
       ty_raw = rdx * hScale;
     const tlen = Math.hypot(tx_raw, ty_raw);
-    if (tlen < 1e-10) continue;
+    if (tlen < 1e-10) return;
     const tx = tx_raw / tlen,
       ty = ty_raw / tlen;
     const bOff = circleR * 0.7;
@@ -3680,32 +3615,99 @@ function compile(content, size) {
       originX: center.x,
       originY: center.y,
     };
-  }
+  };
 
-  // Compute positions for line-line intersection points (after all other points are placed).
-  for (const { spec1, spec2, name } of intersectPointCmds) {
+  // Line-line intersection ("point AB intersect CD new K").
+  const placeIntersection = ({ spec1, spec2, name }) => {
     const p1 = lookupPt(spec1[0]),
       p2 = lookupPt(spec1[1]);
     const p3 = lookupPt(spec2[0]),
       p4 = lookupPt(spec2[1]);
-    if (!p1 || !p2 || !p3 || !p4) continue;
+    if (!p1 || !p2 || !p3 || !p4) return;
     const ex = p2.x - p1.x,
       ey = p2.y - p1.y;
     const fx = p4.x - p3.x,
       fy = p4.y - p3.y;
     const det = ey * fx - ex * fy;
-    if (Math.abs(det) < 1e-10) continue; // parallel
+    if (Math.abs(det) < 1e-10) return; // parallel
     const gx = p3.x - p1.x,
       gy = p3.y - p1.y;
     const t = (gy * fx - gx * fy) / det;
     newPtsMap[name] = { x: p1.x + t * ex, y: p1.y + t * ey };
+  };
+
+  // Phase order inside one command (several arrays can hold entries of the same line).
+  const placementSteps = [
+    [lineCmds, (c, i) => (lineGeoms[i] = lineGeomOf(c))],
+    [cubeCmds, placeCube],
+    [pyramidCmds, placePyramid],
+    [prismCmds, placePrism],
+    [cuboidCmds, placeCuboid],
+    [pointCmds, placeRatioPoint],
+    [circleCmds, placeCircle],
+    [coneCmds, placeCone],
+    [cylinderCmds, placeCylinder],
+    [sphereCmds, placeSphere],
+    [inscribedCircleCmds, placeInscribed],
+    [circumscribedCircleCmds, placeCircumscribed],
+    [circlePointCmds, placeCirclePoint],
+    [quadCircumCmds, placeQuadCircum],
+    [distanceCmds, placeDistanceFoot],
+    [linearPointCmds, placeLinearPoint],
+    [parallelPerpLineCmds, placeParPerp],
+    [tangentLineCmds, placeTangent],
+    [intersectPointCmds, placeIntersection],
+  ].flatMap(([cmds, place], phase) =>
+    cmds.map((c, i) => ({ src: c.src ?? -1, phase, run: () => place(c, i) })),
+  );
+  placementSteps.sort((a, b) => a.src - b.src || a.phase - b.phase);
+  for (const step of placementSteps) step.run();
+
+  // Solids → edge draw commands (after placement; order kept for stable output).
+  for (const { apexName, internalT1, internalT2 } of coneCmds) {
+    drawCmds.push({ drawType: "segment", pts: [apexName, internalT1], lineStyle: null });
+    drawCmds.push({ drawType: "segment", pts: [apexName, internalT2], lineStyle: null });
   }
-  placeExistingSpheres();
-  placeCirclePoints();
-  placeQuadCircum();
-  placeRatioPoints(true);
-  placeLinearPoints();
-  placeDistanceFeet();
+  for (const { bottomRim, topRim, internalBL, internalTL } of cylinderCmds) {
+    drawCmds.push({ drawType: "segment", pts: [bottomRim, topRim],   lineStyle: null });
+    drawCmds.push({ drawType: "segment", pts: [internalBL, internalTL], lineStyle: null });
+  }
+  for (const { pts, internalD, triBase, rotCount } of pyramidCmds) {
+    const [pS, pA, pB, pC] = pts;
+    const seg = (a, b, dashed = false) =>
+      drawCmds.push({ drawType: "segment", pts: [a, b], lineStyle: dashed ? "dashed" : null });
+    if (triBase) {
+      if (rotCount === 1) {
+        seg(pA, pB, true);  seg(pB, pC, true);  seg(pC, pA);
+        seg(pC, pS);        seg(pA, pS);         seg(pB, pS, true);
+      } else {
+        // default and >>rot >>rot
+        seg(pC, pA);        seg(pA, pB);         seg(pB, pC, true);
+        seg(pC, pS);        seg(pA, pS);         seg(pB, pS);
+      }
+    } else {
+      const pD = internalD;
+      // Clockwise base ABCD (y-up): A(front-left), B(back-left), C(back-right), D(front-right)
+      seg(pA, pS);        seg(pD, pS);        seg(pC, pS);        // solid laterals A,D,C
+      seg(pA, pD);        seg(pD, pC);                            // solid front and right base
+      seg(pB, pS, true);  seg(pA, pB, true);  seg(pB, pC, true); // dashed: B lateral + B base edges
+    }
+  }
+  for (const { pts, rotCount } of prismCmds) {
+    const [pA, pB, pC, pA1, pB1, pC1] = pts;
+    const seg = (a, b, dashed = false) =>
+      drawCmds.push({ drawType: "segment", pts: [a, b], lineStyle: dashed ? "dashed" : null });
+    seg(pA1, pB1); seg(pB1, pC1); seg(pC1, pA1); // top face: always visible
+    seg(pA, pA1);  seg(pC, pC1);  seg(pC, pA);
+    if (rotCount === 1) {
+      // B is the back vertex: its base edges and vertical edge are hidden
+      seg(pA, pB, true); seg(pB, pC, true); seg(pB, pB1, true);
+    } else {
+      // BC is the hidden back edge of the base
+      seg(pA, pB); seg(pB, pB1); seg(pB, pC, true);
+    }
+  }
+
 
   // Bounding box of all content, used to clip full-line draw commands.
   const bbMargin = { small: 0.5, medium: 0.8, large: 1.2 }[size];
@@ -4742,7 +4744,13 @@ function compile(content, size) {
   // Line constructions: bisectors, medians, altitudes, midsegments.
   if (lineCmds.length > 0) {
     lines.push("");
+    // An explicit "line segment" on the same endpoints (e.g. "-- dashed") wins.
+    const near = (a, b) => a && b && Math.hypot(a.x - b.x, a.y - b.y) < 1e-3;
+    const explicitSegs = drawCmds
+      .filter((d) => d.drawType === "segment" && d.pts.length === 2)
+      .map((d) => d.pts.map(lookupPt));
     for (const { p1, p2 } of lineGeoms) {
+      if (explicitSegs.some(([a, b]) => (near(a, p1) && near(b, p2)) || (near(a, p2) && near(b, p1)))) continue;
       if (p1 && p2) {
         lines.push(
           `\\draw[line width=1pt] (${f(p1.x)},${f(p1.y)}) -- (${f(p2.x)},${f(p2.y)});`,
